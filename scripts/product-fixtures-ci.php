@@ -139,4 +139,19 @@ foreach ([
     if ($prepaid !== '') { $pay->update_meta_data('_bakata_prepaid_price', $prepaid); }
     $pay->save();
 }
+// Native purchase forms retain their single call to action and destination.
+$group = new WC_Product_Grouped();
+$group->set_name('CI PDP Grouped');
+$group->set_slug('ci-pdp-grouped');
+$group->set_status('publish');
+$group->set_children([$simple->get_id()]);
+$group->save();
+$external = new WC_Product_External();
+$external->set_name('CI PDP External');
+$external->set_slug('ci-pdp-external');
+$external->set_status('publish');
+$external->set_regular_price('50000');
+$external->set_product_url(home_url('/qa-external-destination/'));
+$external->set_button_text('Ver proveedor ficticio');
+$external->save();
 echo "Disposable product fixtures created.\n";

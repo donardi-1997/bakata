@@ -3,6 +3,26 @@ declare(strict_types=1);
 
 defined('ABSPATH') || exit;
 
+/**
+ * "Comprar" shares WooCommerce's form, validation and stock rules with "Agregar al carrito";
+ * only the destination after a successful add differs.
+ */
+add_action('woocommerce_after_add_to_cart_quantity', static function (): void {
+    global $product;
+    if (!function_exists('is_product') || !is_product() || !$product instanceof WC_Product
+        || !in_array($product->get_type(), ['simple', 'variable'], true)
+        // Grouped rows fire this hook once per child product.
+        || $product->get_id() !== get_queried_object_id()) {
+        return;
+    }
+    // A variable form already names its product; a simple one only does so in the add button.
+    if ($product->is_type('simple')) {
+        printf('<input type="hidden" name="add-to-cart" value="%d">', $product->get_id());
+    }
+    $theme_class = function_exists('wc_wp_theme_get_element_class_name') ? (string) wc_wp_theme_get_element_class_name('button') : '';
+    printf('<button type="submit" name="bakata_buy_now" value="1" class="%s">%s</button>', esc_attr(trim('single_add_to_cart_button bk-buy-now button alt ' . $theme_class)), esc_html__('Comprar', 'bakata'));
+});
+
 /** Mark native single-product forms for a safe redirect after successful POST. */
 add_action('woocommerce_before_add_to_cart_button', static function (): void {
     if (function_exists('is_product') && is_product()) {
@@ -17,6 +37,9 @@ add_filter('woocommerce_add_to_cart_redirect', static function ($url, $product) 
         || !in_array($product->get_type(), ['simple', 'variable'], true)) {
         return $url;
     }
+    if (($_POST['bakata_buy_now'] ?? null) === '1') {
+        return wc_get_checkout_url();
+    }
     // Preserve WooCommerce's configured cart redirect; otherwise return to
     // the product, using only the server-resolved product ID as destination.
     if ('yes' === get_option('woocommerce_cart_redirect_after_add')) {
@@ -25,8 +48,8 @@ add_filter('woocommerce_add_to_cart_redirect', static function ($url, $product) 
     return get_permalink($product->get_id()) ?: $url;
 }, 10, 2);
 
-/** Add only approved, published service information to the native summary. */
-add_action('woocommerce_single_product_summary', static function (): void {
+/** Add only approved, published service information, between the buy panel and the details. */
+add_action('woocommerce_after_single_product_summary', static function (): void {
     if (!function_exists('is_product') || !is_product() || post_password_required()) {
         return;
     }
@@ -49,7 +72,7 @@ add_action('woocommerce_single_product_summary', static function (): void {
       </ul>
     </nav>
     <?php
-}, 45);
+}, 5);
 
 /** Product context uses WooCommerce state; variable availability remains native. */
 add_action('woocommerce_single_product_summary', static function (): void {

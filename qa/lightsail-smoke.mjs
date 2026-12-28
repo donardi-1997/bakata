@@ -366,7 +366,7 @@ try {
         await open(page,'/shop/');
         const href=await syntheticProductHref(page,'qa-organizador-sintetico');
         await open(page,href);
-        assert(await page.locator('.single_add_to_cart_button').first().isVisible());
+        assert(await page.locator('.single_add_to_cart_button:not(.bk-buy-now)').first().isVisible());
         const product=await page.evaluate(async()=>{
           const r=await fetch('/wp-json/wc/store/v1/products?search=QA-SYN-001',{credentials:'same-origin',cache:'no-store'});
           if(!r.ok)throw Error('Store product GET '+r.status);
@@ -391,7 +391,7 @@ try {
         await open(page,'/shop/');
         const href=await syntheticProductHref(page,'qa-organizador-sintetico');
         await open(page,href);
-        for(let n=0;n<quantity;n++)await page.locator('.single_add_to_cart_button').first().click();
+        for(let n=0;n<quantity;n++)await page.locator('.single_add_to_cart_button:not(.bk-buy-now)').first().click();
         await open(page,'/cart/');
         const cart=await readCart(page);
         assert.equal(cart.items.length,1,'Scenario must contain exactly one synthetic cart line');
@@ -493,7 +493,7 @@ try {
         await open(page,'/shop/');
         const productHref=await syntheticProductHref(page,'qa-organizador-sintetico');
         await open(page,productHref);
-        await page.locator('.single_add_to_cart_button').first().click();
+        await page.locator('.single_add_to_cart_button:not(.bk-buy-now)').first().click();
         await open(page,'/cart/');
         const seededCart=await readCart(page);
         assert.equal(seededCart.items.length,1,'Checkout diagnostic must have exactly one synthetic item');

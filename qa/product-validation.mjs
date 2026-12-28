@@ -14,6 +14,9 @@ for (const test of [
   { name: 'simple-stock', slug: 'ci-pdp-simple', quantity: '6' },
   { name: 'variable-stock', slug: 'ci-pdp-variable', quantity: '6', color: 'Verde' },
   { name: 'variable-missing-selection', slug: 'ci-pdp-variable', quantity: '2' },
+  { name: 'buy-simple-stock', slug: 'ci-pdp-simple', quantity: '6', buy: true },
+  { name: 'buy-variable-stock', slug: 'ci-pdp-variable', quantity: '6', color: 'Verde', buy: true },
+  { name: 'buy-variable-missing-selection', slug: 'ci-pdp-variable', quantity: '2', buy: true },
 ]) {
   const context = await browser.newContext();
   await context.route('**/*', route => new URL(route.request().url()).origin === base.origin ? route.continue() : route.abort());
@@ -29,19 +32,20 @@ for (const test of [
     // Bypass client-side quantity/variation validation to exercise Woo's server validation.
     const [post] = await Promise.all([
       page.waitForResponse(r => r.request().isNavigationRequest() && r.request().method() === 'POST'),
-      form.evaluate((element, quantity) => {
+      form.evaluate((element, { quantity, selector }) => {
         element.querySelector('input.qty').value = quantity;
-        const button = element.querySelector('.single_add_to_cart_button');
-        if (button.name && !element.querySelector('input[name="add-to-cart"]')) {
+        const button = element.querySelector(selector);
+        if (button.name && !element.querySelector(`input[name="${button.name}"]`)) {
           const field = document.createElement('input');
           field.type = 'hidden'; field.name = button.name; field.value = button.value;
           element.append(field);
         }
         HTMLFormElement.prototype.submit.call(element);
-      }, test.quantity)
+      }, { quantity: test.quantity, selector: test.buy ? '.bk-buy-now' : '.single_add_to_cart_button:not(.bk-buy-now)' })
     ]);
     await page.waitForLoadState('load');
     assert.equal(post.status(), 200, 'Invalid submission must not trigger success redirect');
+    assert.equal(new URL(page.url()).pathname, new URL('product/' + test.slug + '/', base).pathname, 'Rejected add stays on the product');
     await page.locator('.woocommerce-error, .wc-block-components-notice-banner.is-error').first().waitFor({ state: 'visible' });
     const items = await page.evaluate(async () => {
       const url = new URL(document.querySelector('link[rel="https://api.w.org/"]')?.href || '/wp-json/', location.href);

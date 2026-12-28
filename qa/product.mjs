@@ -11,6 +11,8 @@ await mkdir(reports,{recursive:true});
 const out = name => fileURLToPath(new URL(name,reports));
 const browser = await chromium.launch();
 const results = [], failures = [];
+// Both actions keep WooCommerce's button class; these tell them apart.
+const ADD='.single_add_to_cart_button:not(.bk-buy-now)', BUY='.single_add_to_cart_button.bk-buy-now';
 const tags = ['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa'];
 async function contextFor(width) {
   const context = await browser.newContext({viewport:{width,height:900},reducedMotion:'reduce'});
@@ -44,7 +46,8 @@ async function layout(width, slug, name) {
     for(const href of await page.locator('.bk-product-category-context a').evaluateAll(links=>links.map(link=>link.href))) {
       assert.equal(new URL(href).origin,base.origin,'Product category link must be local');
     }
-    await page.locator('.summary .single_add_to_cart_button').waitFor({state:'visible'});
+    await actions(page);
+    await serviceBelowSummary(page);
     assert.equal(await page.locator('.bk-product-service a').count(),1,'Only published CI shipping policy');
     assert.equal(await page.locator('.bk-product-service a').first().innerText(),'Información de envíos');
     assert(await page.locator('.woocommerce-tabs').isVisible(),'Native details tabs');
@@ -59,6 +62,42 @@ async function layout(width, slug, name) {
   } catch(error) {
     failures.push({width,slug,error:String(error),url:page.url()});
     await page.screenshot({path:out('failure-product-'+slug+'-'+width+'.png'),fullPage:true}).catch(()=>{});
+  } finally { await context.close(); }
+}
+async function actions(page) {
+  const form=page.locator('.summary form.cart');
+  await form.locator(ADD).waitFor({state:'visible'});
+  assert.deepEqual((await form.locator('button.single_add_to_cart_button').allInnerTexts()).map(t=>t.trim()),['Comprar','Agregar al carrito'],'Comprar first, then add');
+  const [quantity,buy,add]=await Promise.all(['.qty:not([type="hidden"])',BUY,ADD].map(selector=>form.locator(selector).boundingBox()));
+  assert([quantity,buy,add].every(box=>box&&box.width>=44&&box.height>=44),'All purchase targets at least 44 px');
+  assert(quantity.x+quantity.width<buy.x&&Math.min(quantity.y+quantity.height,buy.y+buy.height)>Math.max(quantity.y,buy.y),'Quantity and Buy share one row');
+  assert(Math.abs(quantity.x-add.x)<=1&&Math.abs(buy.x+buy.width-add.x-add.width)<=1,'Both purchase rows have the same edges');
+  assert(add.y>=Math.max(quantity.y+quantity.height,buy.y+buy.height)-1,'Add to cart is below the quantity and Buy row');
+}
+// The three service links sit under the summary card and above the details, never inside the card.
+async function serviceBelowSummary(page, details='.woocommerce-tabs') {
+  assert.equal(await page.locator('.bk-product-service').count(),1);
+  assert.equal(await page.locator('.summary .bk-product-service').count(),0,'Links left the buy panel');
+  const top=async s=>page.locator(s).first().boundingBox();
+  const [summary,nav,below]=[await top('.bk-product-detail .summary'),await top('.bk-product-service'),await top(details)];
+  assert(nav.y>=summary.y+summary.height-1,'Links below the summary card');
+  assert(below.y>=nav.y+nav.height-1,'Links above the details');
+}
+async function nativeOnlyAction(width, slug, name, label, method, target) {
+  const context=await contextFor(width);
+  try {
+    const page=await context.newPage();
+    await open(page,slug,name);
+    const form=page.locator('.summary form.cart');
+    assert.equal(await form.locator(BUY).count(),0,'Native-only products have no Comprar');
+    const button=form.locator(ADD);
+    assert.equal(await button.count(),1);
+    assert.equal((await button.innerText()).trim(),label);
+    assert.deepEqual(await button.evaluate(el=>({
+      action:new URL(el.form.action).pathname, method:el.form.method,
+      background:getComputedStyle(el).backgroundColor, basis:getComputedStyle(el).flexBasis,
+    })), {action:target,method,background:'rgb(31, 58, 55)',basis:width===320?'100%':'192px'});
+    results.push({width,slug,nativeAction:'passed'});
   } finally { await context.close(); }
 }
 async function readCart(page) {
@@ -79,7 +118,7 @@ async function buy(slug,name,variable=false) {
   try {
     await open(page,slug,name);
     const form=page.locator('.summary form.cart');
-    const button=form.locator('.single_add_to_cart_button');
+    const button=form.locator(ADD);
     let expectedId;
     if(variable) {
       const select=form.locator('select[name=attribute_color]');
@@ -89,10 +128,10 @@ async function buy(slug,name,variable=false) {
       const waitUnselected = async () => {
         await page.waitForFunction(() => {
           const f=document.querySelector('.summary .variations_form');
-          const b=f?.querySelector('.single_add_to_cart_button');
+          const buttons=[...f?.querySelectorAll('.single_add_to_cart_button')||[]];
           const wrap=f?.querySelector('.woocommerce-variation-add-to-cart');
-          return !!b && b.classList.contains('wc-variation-selection-needed')
-            && b.classList.contains('disabled')
+          return buttons.length===2 && buttons.every(b=>b.classList.contains('wc-variation-selection-needed')
+            && b.classList.contains('disabled'))
             && wrap?.classList.contains('woocommerce-variation-add-to-cart-disabled')
             && Number(f.querySelector('input[name=variation_id]')?.value)===0;
         }, undefined, {timeout:10000});
@@ -103,8 +142,8 @@ async function buy(slug,name,variable=false) {
         await select.selectOption({label:'Verde'});
         await page.waitForFunction(() => {
           const f=document.querySelector('.summary .variations_form');
-          const b=f?.querySelector('.single_add_to_cart_button');
-          return !!b && !b.disabled && !b.classList.contains('disabled')
+          const buttons=[...f?.querySelectorAll('.single_add_to_cart_button')||[]];
+          return buttons.length===2 && buttons.every(b=>!b.disabled && !b.classList.contains('disabled'))
             && f.querySelector('.woocommerce-variation-add-to-cart')?.classList.contains('woocommerce-variation-add-to-cart-enabled')
             && Number(f.querySelector('input[name=variation_id]')?.value)>0;
         }, undefined, {timeout:10000});
@@ -118,7 +157,7 @@ async function buy(slug,name,variable=false) {
       expectedId=await selectAvailable();
       assert.equal(expectedId,firstId,'Reselection resolves the same variation');
     } else {
-      expectedId=Number(await form.locator('[name=add-to-cart]').getAttribute('value'));
+      expectedId=Number(await form.locator('[name=add-to-cart]').first().getAttribute('value'));
       assert(await page.locator('.summary .price del').isVisible(),'Regular price shown with sale');
       assert(await page.locator('.summary .price ins').isVisible(),'Sale price shown');
     }
@@ -130,6 +169,7 @@ async function buy(slug,name,variable=false) {
     ]);
     assert(response.status()<400,'Native add-to-cart POST failed');
     await page.waitForLoadState('load');
+    assert.equal(new URL(page.url()).pathname,new URL('product/'+slug+'/',base).pathname,'Adding stays on the product');
     const cart=await readCart(page);
     const item=cart.items.find(i=>i.id===expectedId);
     assert(item,'Expected product/variation missing from cart');
@@ -145,6 +185,46 @@ async function buy(slug,name,variable=false) {
     }).catch(()=>null)});
     await page.screenshot({path:out('failure-buy-'+slug+'.png'),fullPage:true}).catch(()=>{});
   } finally { await context.close(); }
+}
+// Comprar adds through the same native form and lands on checkout. Checkout writes are
+// blocked, so no draft order is ever created by this proof.
+async function buyNow(slug,name,{variable=false,javaScriptEnabled=true}={}) {
+  const label='buy-now '+slug+(javaScriptEnabled?'':' without JavaScript');
+  const context=await browser.newContext({viewport:{width:375,height:900},javaScriptEnabled});
+  await context.route('**/*',route => {
+    const request=route.request(), url=new URL(request.url());
+    const write=request.method()!=='GET'&&/wc\/store\/v1\/(checkout|batch)/i.test(decodeURIComponent(url.href));
+    return url.origin===base.origin&&!write ? route.continue() : route.abort();
+  });
+  const page=await context.newPage();
+  try {
+    // Something already in the cart must survive.
+    await page.goto(new URL('product/ci-pdp-single-photo/',base).href,{waitUntil:'load'});
+    await Promise.all([page.waitForLoadState('load'),page.waitForResponse(r=>r.request().method()==='POST'&&r.request().isNavigationRequest()),page.locator('.summary '+ADD).click()]);
+    await page.goto(new URL('product/'+slug+'/',base).href,{waitUntil:'load'});
+    const form=page.locator('.summary form.cart');
+    if(variable) {
+      await page.waitForFunction(()=>document.querySelector('.summary .bk-buy-now')?.classList.contains('wc-variation-selection-needed'));
+      let posts=0;
+      page.on('request',r=>{ if(r.method()==='POST'&&r.isNavigationRequest()) posts++; });
+      page.on('dialog',d=>d.dismiss());
+      await form.locator(BUY).click({force:true});
+      await page.waitForTimeout(500);
+      assert.equal(posts,0,'Comprar without a selection sends nothing');
+      await form.locator('select[name=attribute_color]').selectOption({label:'Verde'});
+      await page.waitForFunction(()=>Number(document.querySelector('.summary input[name=variation_id]')?.value)>0&&!document.querySelector('.summary .bk-buy-now').classList.contains('disabled'));
+    }
+    const id=variable?Number(await form.locator('input[name=variation_id]').inputValue())
+      :Number(await form.locator('[name=add-to-cart]').first().getAttribute('value'));
+    await form.locator('input.qty').fill('2');
+    await Promise.all([page.waitForURL(url=>/\/checkout\/?$/.test(url.pathname)||url.searchParams.has('page_id'),{waitUntil:'load',timeout:15000}),form.locator(BUY).click()]);
+    const response=await page.goto(new URL('wp-json/wc/store/v1/cart',base).href);
+    const items=(await response.json()).items;
+    assert.equal(items.length,2,'Earlier cart line kept');
+    assert.equal(items.find(i=>i.id===id)?.quantity,2,'Bought quantity');
+    results.push({buyNow:label,status:'passed'});
+  } catch(error) { failures.push({buyNow:label,error:String(error).split('\n')[0],url:page.url()}); }
+  finally { await context.close(); }
 }
 async function soldOut() {
   const context=await contextFor(375);
@@ -349,6 +429,7 @@ async function story(width) {
       assert.equal(await page.locator('.woocommerce-tabs').count(),0,'Story replaces the native tabs');
       assert.equal(await page.locator('.summary form.cart, .summary .stock').count()>=1,true,'Native purchase area stays');
       assert.equal(await page.locator('input[name=bakata_product_redirect]').count(),1,'Redirect field stays');
+      await serviceBelowSummary(page,'.bk-story');
       const text=await s.innerText();
       assert.doesNotMatch(text,PENDING,'Pending facts are not printed');
       assert.match(text,/Un chorro suave/);
@@ -386,6 +467,10 @@ try {
     await layout(width,'ci-pdp-variable','CI PDP Variable');
   }
   const guarded=async(name,fn)=>{ try { await fn(); } catch(error) { failures.push({suite:name,error:String(error).split('\n')[0]}); } };
+  for(const width of [320,1440]) {
+    await guarded('grouped-action-'+width,()=>nativeOnlyAction(width,'ci-pdp-grouped','CI PDP Grouped','Agregar al carrito','post','/product/ci-pdp-grouped/'));
+    await guarded('external-action-'+width,()=>nativeOnlyAction(width,'ci-pdp-external','CI PDP External','Ver proveedor ficticio','get','/qa-external-destination/'));
+  }
   await guarded('viewer',viewer);
   await guarded('single-picture',singlePicture);
   await guarded('no-javascript',noScript);
@@ -394,6 +479,9 @@ try {
   for(const width of [320,390,768,1440]) await guarded('story-'+width,()=>story(width));
   await buy('ci-pdp-simple','CI PDP Simple');
   await buy('ci-pdp-variable','CI PDP Variable',true);
+  await buyNow('ci-pdp-simple','CI PDP Simple');
+  await buyNow('ci-pdp-simple','CI PDP Simple',{javaScriptEnabled:false});
+  await buyNow('ci-pdp-variable','CI PDP Variable',{variable:true});
   await soldOut();
 } finally {
   await browser.close();

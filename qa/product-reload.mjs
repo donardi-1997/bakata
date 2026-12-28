@@ -12,6 +12,8 @@ assert(cartPath.startsWith('/') && !cartPath.startsWith('//') && !cartPath.inclu
 const reports = new URL('./reports/', import.meta.url);
 await mkdir(reports, { recursive: true });
 const results = [], failures = [];
+// The secondary action keeps the reload contract; Comprar leaves the product page.
+const ADD = '.single_add_to_cart_button:not(.bk-buy-now)';
 const browser = await chromium.launch();
 
 async function cart(page) {
@@ -49,10 +51,10 @@ async function run(slug, variable) {
       const select = form.locator('select[name=attribute_color]');
       await page.waitForFunction(() => document.querySelector('.summary .single_add_to_cart_button')?.classList.contains('wc-variation-selection-needed'));
       await select.selectOption({ label: 'Verde' });
-      await page.waitForFunction(() => Number(document.querySelector('.summary input[name=variation_id]')?.value) > 0 && !document.querySelector('.summary .single_add_to_cart_button')?.classList.contains('disabled'));
+      await page.waitForFunction(() => Number(document.querySelector('.summary input[name=variation_id]')?.value) > 0 && !document.querySelector('.summary .single_add_to_cart_button:not(.bk-buy-now)')?.classList.contains('disabled'));
       id = Number(await form.locator('input[name=variation_id]').inputValue());
     } else {
-      id = Number(await form.locator('[name=add-to-cart]').getAttribute('value'));
+      id = Number(await form.locator('[name=add-to-cart]').first().getAttribute('value'));
     }
     assert(id > 0, 'Expected fixture ID');
     await form.locator('input.qty').fill('2');
@@ -60,7 +62,7 @@ async function run(slug, variable) {
     const [post, destination] = await Promise.all([
       page.waitForResponse(r => r.request().isNavigationRequest() && r.request().method() === 'POST' && new URL(r.url()).origin === base.origin),
       page.waitForResponse(r => r.request().isNavigationRequest() && r.request().method() === 'GET' && r.request().redirectedFrom()?.method() === 'POST'),
-      form.locator('.single_add_to_cart_button').click()
+      form.locator(ADD).click()
     ]);
     await page.waitForLoadState('load');
     assert(destination.ok(), 'Redirect destination succeeded');

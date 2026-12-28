@@ -5,11 +5,12 @@ const productSlugs = new Map([
 ]);
 const addKeys = ['add-to-cart', 'bakata_product_redirect', 'quantity'];
 
-function parseMultipart(contentType, body) {
+function parseMultipart(contentType, body, allowProductIdRepeat) {
   const match = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType);
   if (!match || typeof body !== 'string') return null;
   const boundary = match[1] || match[2].trim();
   const fields = {};
+  let repeatedProductId = false;
   for (const part of body.split(`--${boundary}`).slice(1)) {
     if (part.startsWith('--')) break;
     const headerEnd = part.indexOf('\r\n\r\n');
@@ -18,7 +19,12 @@ function parseMultipart(contentType, body) {
     const disposition = /content-disposition:\s*form-data;\s*name="([^"]+)"(?:;\s*filename="[^"]*")?/i.exec(headers);
     if (!disposition || /filename=/i.test(headers)) return null;
     const value = part.slice(headerEnd + 4).replace(/\r\n$/, '');
-    if (Object.hasOwn(fields, disposition[1])) return null;
+    if (Object.hasOwn(fields, disposition[1])) {
+      // The query-free native form sends the same product ID from its hidden field and add button.
+      if (!allowProductIdRepeat || repeatedProductId || disposition[1] !== 'add-to-cart'
+        || fields['add-to-cart'] !== value) return null;
+      repeatedProductId = true;
+    }
     fields[disposition[1]] = value;
   }
   return fields;
@@ -63,7 +69,7 @@ export function isAllowedCartWrite({ method, url, contentType = '', postData = '
   const slug = /^\/product\/([^/]+)\/?$/.exec(target.pathname)?.[1];
   const productId = productSlugs.get(slug);
   if (!productId || !/^multipart\/form-data(?:;|$)/i.test(contentType)) return false;
-  const fields = parseMultipart(contentType, postData);
+  const fields = parseMultipart(contentType, postData, target.search === '');
   return onlyKeys(fields, addKeys)
     && fields['add-to-cart'] === String(productId)
     && fields.bakata_product_redirect === '1'
