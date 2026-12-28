@@ -206,6 +206,12 @@ async function checkLayout(width) {
         imageLoaded: !!img?.complete && img.naturalWidth > 0 };
     });
     assert(layout.scrollWidth <= layout.viewport + 1, 'Horizontal overflow: ' + JSON.stringify(layout));
+    // The header strip, header bar and footer are full bleed: no side gap at any width.
+    const edges = await page.evaluate(() => ['.bk-header-strip', '.bk-store-header', '.bk-store-footer'].map(selector => {
+      const r = document.querySelector(selector).getBoundingClientRect();
+      return { selector, left: Math.round(r.left), right: Math.round(document.documentElement.clientWidth - r.right) };
+    }));
+    assert(edges.every(e => e.left === 0 && e.right === 0), 'Header and footer must reach both screen edges: ' + JSON.stringify(edges));
     assert(layout.fonts.every(f => f.loaded), 'Local fonts did not load: ' + JSON.stringify(layout.fonts));
     assert(layout.imageLoaded, 'Hero image did not load');
     const menu = page.locator('.bk-header-menu > summary');
