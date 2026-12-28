@@ -55,7 +55,7 @@ function bakata_render_store_header(): string {
     ob_start();
     ?>
     <div class="bk-store-header">
-      <div class="bk-header-strip"><?php esc_html_e('Curado para tu día a día.', 'bakata'); ?></div>
+      <div class="bk-header-strip"><?php esc_html_e('Pa’ que tu día sea más fácil.', 'bakata'); ?></div>
       <div class="bk-header-inner">
         <details class="bk-header-menu">
           <summary class="bk-header-control" aria-label="<?php esc_attr_e('Menú de navegación', 'bakata'); ?>"><?php echo bakata_header_icon('menu'); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?></summary>
