@@ -1,0 +1,12 @@
+{
+ "messages": {
+  "Cannot place an order, your cart is empty.": "No es posible realizar el pedido, tu carrito está vacío.",
+  "Cash on delivery": "Pago contra entrega",
+  "Please enter a valid %s": "Por favor, introduce un valor válido para %s",
+  "Please select a %s": "Por favor, selecciona una opción para %s",
+  "Please select a valid option": "Por favor, selecciona una opción válida",
+  "Unfortunately, we couldn't complete your order due to an issue with your payment method.": "Lamentablemente, no pudimos completar tu pedido debido a un problema con tu método de pago.",
+  "Your review is awaiting moderation.": "Tu opinión está en espera de moderación."
+ },
+ "note": "Own strings in neutral Colombian Spanish (tú), never Rioplatense (vos) or usted. They win over the official packs. Keys are English source strings, with \\u0004 between context and text."
+}

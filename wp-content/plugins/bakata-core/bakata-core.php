@@ -15,6 +15,10 @@ namespace Bakata\Core;
 
 defined('ABSPATH') || exit;
 
+// Spanish (Colombia) for WooCommerce, bundled because the server cannot download language packs.
+require_once __DIR__ . '/src/Language/WooCommerceTranslations.php';
+\Bakata\Core\Language\WooCommerceTranslations::register();
+
 require_once __DIR__ . '/src/Commerce/CatalogProxy.php';
 add_action('plugins_loaded', [\Bakata\Core\Commerce\CatalogProxy::class, 'register'], 30);
 require_once __DIR__ . '/src/Commerce/MailRelay.php';

@@ -9,6 +9,7 @@ final class Runtime
 {
     public static function register(): void
     {
+        add_action('wp_enqueue_scripts', [self::class, 'assets']);
         add_action('wp_footer', [self::class, 'render'], 99);
         add_action('bakata_analytics_commerce_event', [self::class, 'commerce'], 10, 1);
         WooTracker::register();
@@ -95,6 +96,23 @@ final class Runtime
         }
     }
 
+    private static function noticeAsset(string $file): string
+    {
+        $path = dirname(__DIR__, 2) . '/assets/' . $file;
+        $url = function_exists('plugins_url') ? plugins_url('assets/' . $file, dirname(__DIR__, 2) . '/bakata-core.php') : '/wp-content/plugins/bakata-core/assets/' . $file;
+        return $url . '?ver=' . (is_file($path) ? (string)filemtime($path) : '1');
+    }
+
+    /** The notice stylesheet goes in the head (no flash, no layout shift); its script is inlined in the footer, so no second request can fail. */
+    public static function assets(): void
+    {
+        if (self::excluded() || !function_exists('wp_enqueue_style') || !function_exists('wp_enqueue_script')) return;
+        wp_enqueue_style('bakata-consent-notice', self::noticeAsset('css/consent-notice.css'), [], null);
+        wp_register_script('bakata-consent-notice', false, [], null, ['in_footer' => true]);
+        wp_add_inline_script('bakata-consent-notice', (string)file_get_contents(dirname(__DIR__, 2) . '/assets/js/consent-notice.js'));
+        wp_enqueue_script('bakata-consent-notice');
+    }
+
     public static function render(): void
     {
         if (self::excluded()) return;
@@ -102,15 +120,20 @@ final class Runtime
         $ids = ['ga4' => $config['ga4_measurement_id'], 'gtm' => $config['gtm_container_id'], 'clarity' => $config['clarity_project_id'], 'meta' => $config['meta_pixel_id']];
         $hasChoice = self::hasChoice();
         $checked = static fn(string $purpose): string => $consent[$purpose] ? ' checked' : '';
-        if ($hasChoice) echo '<button type="button" id="bakata-consent-open">Preferencias de privacidad</button>';
-        echo '<section id="bakata-consent" role="dialog" aria-label="Privacidad" data-config="'.esc_attr((string)wp_json_encode($ids)).'"'.($hasChoice ? ' hidden' : '').'><p>Usamos analítica opcional para mejorar la tienda. Puedes aceptar, rechazar o configurar preferencias.</p>';
-        echo '<button type="button" data-bakata-consent="all">Aceptar opcionales</button><button type="button" data-bakata-consent="none">Rechazar</button><button type="button" data-bakata-consent="configure">Configurar preferencias</button>';
-        echo '<fieldset data-bakata-consent-options hidden><legend>Preferencias por finalidad</legend>';
-        echo '<label><input type="checkbox" data-bakata-choice="analytics"'.$checked(ConsentManager::ANALYTICS).'> Analítica</label>';
-        echo '<label><input type="checkbox" data-bakata-choice="advertising"'.$checked(ConsentManager::ADVERTISING).'> Publicidad</label>';
-        echo '<label><input type="checkbox" data-bakata-choice="clarity"'.$checked(ConsentManager::CLARITY).'> Mapas de interacción</label>';
-        echo '<button type="button" data-bakata-consent="save">Guardar preferencias</button></fieldset></section>';
-        echo '<script>(function(){const c=document.getElementById("bakata-consent"),f=c&&c.querySelector("[data-bakata-consent-options]"),o=document.getElementById("bakata-consent-open");if(!c||!f)return;const choices=()=>Object.fromEntries(["analytics","advertising","clarity"].map(k=>[k,c.querySelector("[data-bakata-choice="+k+"]").checked]));const save=v=>{document.cookie="bakata_consent="+encodeURIComponent(JSON.stringify(v))+";path=/;max-age=31536000;SameSite=Lax";location.reload()};if(o)o.onclick=()=>{c.hidden=false;f.hidden=false};c.querySelector("[data-bakata-consent=configure]").onclick=()=>{f.hidden=false};c.querySelector("[data-bakata-consent=all]").onclick=()=>save({analytics:true,advertising:true,clarity:true});c.querySelector("[data-bakata-consent=none]").onclick=()=>save({analytics:false,advertising:false,clarity:false});c.querySelector("[data-bakata-consent=save]").onclick=()=>save(choices())})();</script>';
+        $privacy = function_exists('get_privacy_policy_url') ? (string)get_privacy_policy_url() : '';
+        if ($hasChoice) echo '<button type="button" id="bakata-consent-open" class="bakata-consent-preferences" hidden>Preferencias de privacidad</button>';
+        echo '<section id="bakata-consent" class="bakata-consent" aria-labelledby="bakata-consent-title" data-config="'.esc_attr((string)wp_json_encode($ids)).'" hidden'.($hasChoice ? '' : ' data-bakata-first').'>';
+        echo '<p id="bakata-consent-title" class="bakata-consent__title">¿Nos ayudas a mejorar Bakatá?</p>';
+        echo '<p class="bakata-consent__text">Somos una tienda colombiana que está empezando. Si aceptas, podemos medir cómo se usa la tienda para saber qué te sirve y qué mejorar. Si prefieres que no, la tienda funciona igual.</p>';
+        echo '<div class="bakata-consent__actions"><button type="button" class="bakata-consent__button" data-bakata-consent="all" aria-label="Sí, acepto. Aceptar la medición de visitas y anuncios">Sí, acepto</button><button type="button" class="bakata-consent__button" data-bakata-consent="none" aria-label="No, gracias. Rechazar la medición de visitas y anuncios">No, gracias</button></div>';
+        echo '<div class="bakata-consent__more"><button type="button" class="bakata-consent__quiet" data-bakata-consent="configure" aria-expanded="false" aria-controls="bakata-consent-options">Elegir qué compartir</button>';
+        if ($privacy !== '') echo '<a class="bakata-consent__link" href="'.esc_url($privacy).'">Cómo cuidamos tus datos</a>';
+        echo '</div>';
+        echo '<fieldset id="bakata-consent-options" class="bakata-consent__options" data-bakata-consent-options hidden><legend>Preferencias por finalidad</legend>';
+        echo '<label><input type="checkbox" data-bakata-choice="analytics"'.$checked(ConsentManager::ANALYTICS).'> <span>Analítica<small>Cuántas personas visitan la tienda y qué páginas ven.</small></span></label>';
+        echo '<label><input type="checkbox" data-bakata-choice="advertising"'.$checked(ConsentManager::ADVERTISING).'> <span>Publicidad<small>Medir nuestros anuncios, por ejemplo con Meta.</small></span></label>';
+        echo '<label><input type="checkbox" data-bakata-choice="clarity"'.$checked(ConsentManager::CLARITY).'> <span>Mapas de interacción<small>Ver cómo se usa la tienda, con Clarity.</small></span></label>';
+        echo '<div class="bakata-consent__save"><button type="button" class="bakata-consent__button" data-bakata-consent="save">Guardar preferencias</button><button type="button" class="bakata-consent__quiet" data-bakata-consent="close" hidden>Cerrar</button></div></fieldset></section>';
         $consentMode = (string) wp_json_encode([
             'analytics_storage' => $consent[ConsentManager::ANALYTICS] ? 'granted' : 'denied',
             'ad_storage' => $consent[ConsentManager::ADVERTISING] ? 'granted' : 'denied',
