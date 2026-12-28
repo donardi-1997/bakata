@@ -90,8 +90,10 @@ async function run(slug, variable, enter = false) {
     assert.deepEqual(after, before, 'ID, variation and quantity survive reload unchanged');
     results.push({ slug, enter, id, before, after, postStatus: post.status(), navigation });
   } catch (error) {
-    failures.push({ slug, phase, error: String(error), navigation });
-    await page.screenshot({ path: fileURLToPath(new URL('failure-product-reload-' + slug + '.png', reports)), fullPage: true }).catch(() => {});
+    const trigger = enter ? 'enter' : 'add';
+    failures.push({ slug, trigger, phase, error: String(error), navigation });
+    // The same product runs once per trigger: each failure keeps its own evidence.
+    await page.screenshot({ path: fileURLToPath(new URL('failure-product-reload-' + slug + '-' + trigger + '.png', reports)), fullPage: true }).catch(() => {});
   } finally {
     await context.close();
   }

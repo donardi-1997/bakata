@@ -19,8 +19,9 @@ add_action('woocommerce_after_add_to_cart_quantity', static function (): void {
     if ($product->is_type('simple')) {
         printf('<input type="hidden" name="add-to-cart" value="%d">', $product->get_id());
     }
-    // Enter in quantity uses the first submitter. No intent field means the native cart path.
-    echo '<button type="submit" hidden></button>';
+    // Enter in quantity uses the first submitter. No intent field means the native cart path;
+    // payment-options.js hands that click to "Agregar al carrito" so Woo's guard applies.
+    echo '<button type="submit" hidden data-bk-enter></button>';
     $theme_class = function_exists('wc_wp_theme_get_element_class_name') ? (string) wc_wp_theme_get_element_class_name('button') : '';
     printf('<button type="submit" name="bakata_buy_now" value="1" class="%s">%s</button>', esc_attr(trim('single_add_to_cart_button bk-buy-now button alt ' . $theme_class)), esc_html__('Comprar', 'bakata'));
 });

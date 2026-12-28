@@ -65,6 +65,58 @@ for (const test of [
     await context.close();
   }
 }
+// Enter in quantity must meet WooCommerce's own click guard, like a click on "Agregar al carrito".
+for (const test of [
+  { name: 'guard-enter-missing-selection', colors: [], message: 'i18n_make_a_selection_text' },
+  { name: 'guard-enter-out-of-stock', colors: ['Arena'], message: 'i18n_unavailable_text' },
+  { name: 'guard-enter-reset-selection', colors: ['Verde', ''], message: 'i18n_make_a_selection_text' },
+]) {
+  const context = await browser.newContext();
+  await context.route('**/*', route => new URL(route.request().url()).origin === base.origin ? route.continue() : route.abort());
+  const page = await context.newPage();
+  const posts = [], dialogs = [];
+  page.on('dialog', dialog => { dialogs.push(dialog.message()); dialog.dismiss(); });
+  try {
+    await page.goto(new URL('product/ci-pdp-variable/', base).href, { waitUntil: 'load' });
+    const form = page.locator('.summary form.cart');
+    await page.waitForFunction(() => document.querySelector('.summary .single_add_to_cart_button')?.classList.contains('wc-variation-selection-needed'));
+    for (const color of test.colors) {
+      await form.locator('select[name=attribute_color]').selectOption(color ? { label: color } : '');
+      // Arena is the fixture's sold-out variation. Wait for Woo's own button state, not just the ID.
+      await page.waitForFunction(chosen => {
+        const add = document.querySelector('.summary .single_add_to_cart_button:not(.bk-buy-now)').classList;
+        if (chosen === '') return add.contains('wc-variation-selection-needed');
+        if (chosen === 'Arena') return add.contains('wc-variation-is-unavailable');
+        return !add.contains('disabled');
+      }, color);
+    }
+    const cart = () => page.evaluate(async () => {
+      const url = new URL(document.querySelector('link[rel="https://api.w.org/"]')?.href || '/wp-json/', location.href);
+      if (url.origin !== location.origin) throw Error('Unexpected API origin');
+      if (url.searchParams.has('rest_route')) url.searchParams.set('rest_route', '/wc/store/v1/cart');
+      else url.pathname = url.pathname.replace(/\/?$/, '/') + 'wc/store/v1/cart';
+      const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok) throw Error('Store API ' + response.status);
+      return (await response.json()).items.map(({ id, quantity }) => ({ id, quantity }));
+    });
+    const before = await cart();
+    const expected = await page.evaluate(key => window.wc_add_to_cart_variation_params[key], test.message);
+    page.on('request', request => { if (request.method() === 'POST' && request.isNavigationRequest()) posts.push(new URL(request.url()).pathname); });
+    await form.locator('input.qty').fill('2');
+    await form.locator('input.qty').press('Enter');
+    await page.waitForTimeout(1000);
+    await page.waitForLoadState('load');
+    assert.deepEqual(posts, [], 'Enter without a purchasable variation must send no POST');
+    assert.deepEqual(dialogs, [expected], 'WooCommerce explains why, once');
+    assert.deepEqual(await cart(), before, 'Cart unchanged');
+    results.push({ name: test.name, posts: posts.length, cartItems: before.length });
+  } catch (error) {
+    failures.push({ name: test.name, error: String(error), url: page.url() });
+    await page.screenshot({ path: fileURLToPath(new URL('failure-product-validation-' + test.name + '.png', reports)), fullPage: true }).catch(() => {});
+  } finally {
+    await context.close();
+  }
+}
 await browser.close();
 await writeFile(fileURLToPath(new URL('summary-product-validation.json', reports)), JSON.stringify({ results, failures }, null, 2));
 console.log(JSON.stringify({ results, failures }));

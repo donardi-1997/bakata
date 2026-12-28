@@ -18,3 +18,18 @@
     sync();
   });
 })();
+
+/* Enter in quantity clicks the form's hidden first submitter, which WooCommerce does not watch.
+ * Click "Agregar al carrito" instead: same POST, behind WooCommerce's own variation guard.
+ * Without JavaScript the hidden button submits and the server validates. */
+(function () {
+  'use strict';
+  document.querySelectorAll('[data-bk-enter]').forEach(function (enter) {
+    enter.addEventListener('click', function (event) {
+      var add = enter.form.querySelector('.single_add_to_cart_button:not(.bk-buy-now)');
+      if (!add) return;
+      event.preventDefault();
+      add.click();
+    });
+  });
+})();
