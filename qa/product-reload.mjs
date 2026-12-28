@@ -29,7 +29,7 @@ async function cart(page) {
   });
 }
 
-async function run(slug, variable) {
+async function run(slug, variable, enter = false) {
   const context = await browser.newContext({ viewport: { width: 375, height: 900 } });
   await context.route('**/*', route => new URL(route.request().url()).origin === base.origin ? route.continue() : route.abort());
   const page = await context.newPage();
@@ -58,11 +58,11 @@ async function run(slug, variable) {
     }
     assert(id > 0, 'Expected fixture ID');
     await form.locator('input.qty').fill('2');
-    phase = 'add';
+    phase = enter ? 'enter' : 'add';
     const [post, destination] = await Promise.all([
       page.waitForResponse(r => r.request().isNavigationRequest() && r.request().method() === 'POST' && new URL(r.url()).origin === base.origin),
       page.waitForResponse(r => r.request().isNavigationRequest() && r.request().method() === 'GET' && r.request().redirectedFrom()?.method() === 'POST'),
-      form.locator(ADD).click()
+      enter ? form.locator('input.qty').press('Enter') : form.locator(ADD).click()
     ]);
     await page.waitForLoadState('load');
     assert(destination.ok(), 'Redirect destination succeeded');
@@ -88,7 +88,7 @@ async function run(slug, variable) {
     assert(navigation.slice(beforeReloadCount).every(n => n.method === 'GET'), 'Reload navigation must use only GET');
     const after = await cart(page);
     assert.deepEqual(after, before, 'ID, variation and quantity survive reload unchanged');
-    results.push({ slug, id, before, after, postStatus: post.status(), navigation });
+    results.push({ slug, enter, id, before, after, postStatus: post.status(), navigation });
   } catch (error) {
     failures.push({ slug, phase, error: String(error), navigation });
     await page.screenshot({ path: fileURLToPath(new URL('failure-product-reload-' + slug + '.png', reports)), fullPage: true }).catch(() => {});
@@ -100,6 +100,8 @@ async function run(slug, variable) {
 try {
   await run('ci-pdp-simple', false);
   await run('ci-pdp-variable', true);
+  await run('ci-pdp-simple', false, true);
+  await run('ci-pdp-variable', true, true);
 } finally {
   await browser.close();
   await writeFile(fileURLToPath(new URL('summary-product-reload.json', reports)), JSON.stringify({ results, failures }, null, 2));
