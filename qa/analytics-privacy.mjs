@@ -103,6 +103,17 @@ try {
     const box = purpose => visitor.locator(`[data-bakata-choice="${purpose}"]`);
     const preferences = visitor.getByRole('button', { name: 'Preferencias de privacidad' });
     await visitor.goto(base.href, { waitUntil: 'load' });
+    // The link that reopens the choices must be readable on the page background.
+    const readable = await preferences.evaluate(button => {
+      const channel = value => { const v = value / 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; };
+      const luminance = color => { const [r, g, b] = color.match(/\d+/g).slice(0, 3).map(Number); return .2126 * channel(r) + .7152 * channel(g) + .0722 * channel(b); };
+      let surface = button;
+      while (surface && /rgba\(.*, 0\)|transparent/.test(getComputedStyle(surface).backgroundColor)) surface = surface.parentElement;
+      const high = luminance(getComputedStyle(button).color), low = luminance(getComputedStyle(surface || document.body).backgroundColor);
+      return { ratio: (Math.max(high, low) + .05) / (Math.min(high, low) + .05), inBand: !!button.closest('.bk-footer-bottom') };
+    });
+    assert(readable.ratio >= 4.5, 'Privacy preferences link is not readable: contrast ' + readable.ratio.toFixed(2));
+    assert(readable.inBand, 'Privacy preferences link must sit inside the footer band, not after it');
     await preferences.click();
     await box('advertising').check();
     if (dismissal === 'Cerrar') await visitor.getByRole('button', { name: 'Cerrar' }).click();

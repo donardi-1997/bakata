@@ -1,0 +1,65 @@
+/* Bakatá dark mode. Only overrides tokens; the light values stay in design-system.css.
+   Follows the phone preference; html[data-theme="dark|light"] (set by the header toggle) wins. */
+:root { color-scheme: light dark; }
+html[data-theme="light"] { color-scheme: light; }
+html[data-theme="dark"] { color-scheme: dark; }
+.bk-logo--dark { display: none; }
+.bk-theme-toggle .bk-theme-sun { display: none; }
+.bk-theme-toggle[aria-pressed="true"] .bk-theme-moon { display: none; }
+.bk-theme-toggle[aria-pressed="true"] .bk-theme-sun { display: inline; }
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) {
+    --bk-background: #0D0C0B;
+    --bk-surface: #161311;
+    --bk-surface-muted: #211C18;
+    --bk-text: #F3EEE6;
+    --bk-text-muted: #B9B0A4;
+    --bk-primary: #DB8660;
+    --bk-primary-hover: #EA9C78;
+    --bk-on-primary: #140D09;
+    --bk-accent-decorative: #E39A75;
+    --bk-accent-text: #EDA987;
+    --bk-border: #6E665D;
+    --bk-focus: #F2A683;
+    --bk-error: #FF8C98;
+    --bk-success: #6FD0A0;
+    --bk-shadow: 0 4px 18px rgb(0 0 0 / 55%);
+  }
+  html:not([data-theme="light"]) .bk-hero__frame, html:not([data-theme="light"]) .bk-store-footer, html:not([data-theme="light"]) .bk-inverse {
+    --bk-primary: #241710;
+    --bk-primary-hover: #33211A;
+    --bk-on-primary: #F7F4EE;
+    --bk-surface-muted: #E9E1D3;
+  }
+  html:not([data-theme="light"]) body { background: var(--bk-background); color: var(--bk-text); }
+  html:not([data-theme="light"]) .bk-home .bk-recent .bk-section-heading { border-top-color: var(--bk-surface-muted); }
+  html:not([data-theme="light"]) .bk-logo--dark { display: inline; }
+  html:not([data-theme="light"]) .bk-logo--light { display: none; }
+}
+html[data-theme="dark"] {
+  --bk-background: #0D0C0B;
+  --bk-surface: #161311;
+  --bk-surface-muted: #211C18;
+  --bk-text: #F3EEE6;
+  --bk-text-muted: #B9B0A4;
+  --bk-primary: #DB8660;
+  --bk-primary-hover: #EA9C78;
+  --bk-on-primary: #140D09;
+  --bk-accent-decorative: #E39A75;
+  --bk-accent-text: #EDA987;
+  --bk-border: #6E665D;
+  --bk-focus: #F2A683;
+  --bk-error: #FF8C98;
+  --bk-success: #6FD0A0;
+  --bk-shadow: 0 4px 18px rgb(0 0 0 / 55%);
+}
+html[data-theme="dark"] .bk-hero__frame, html[data-theme="dark"] .bk-store-footer, html[data-theme="dark"] .bk-inverse {
+  --bk-primary: #241710;
+  --bk-primary-hover: #33211A;
+  --bk-on-primary: #F7F4EE;
+  --bk-surface-muted: #E9E1D3;
+}
+html[data-theme="dark"] body { background: var(--bk-background); color: var(--bk-text); }
+html[data-theme="dark"] .bk-home .bk-recent .bk-section-heading { border-top-color: var(--bk-surface-muted); }
+html[data-theme="dark"] .bk-logo--dark { display: inline; }
+html[data-theme="dark"] .bk-logo--light { display: none; }

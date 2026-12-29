@@ -55,7 +55,7 @@ function bakata_render_store_header(): string {
     ob_start();
     ?>
     <div class="bk-store-header">
-      <div class="bk-header-strip"><?php esc_html_e('Curado para tu día a día.', 'bakata'); ?></div>
+      <div class="bk-header-strip"><?php esc_html_e('Pa’ que tu día sea más fácil.', 'bakata'); ?></div>
       <div class="bk-header-inner">
         <details class="bk-header-menu">
           <summary class="bk-header-control" aria-label="<?php esc_attr_e('Menú de navegación', 'bakata'); ?>"><?php echo bakata_header_icon('menu'); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?></summary>
@@ -80,7 +80,8 @@ function bakata_render_store_header(): string {
           </nav>
         </details>
         <a class="bk-header-brand" href="<?php echo esc_url($home); ?>">
-          <img class="bk-logo" src="<?php echo esc_url(get_theme_file_uri('assets/brand/logo-horizontal.svg')); ?>" width="830" height="252" alt="Bakatá">
+          <img class="bk-logo bk-logo--light" src="<?php echo esc_url(get_theme_file_uri('assets/brand/logo-horizontal.svg')); ?>" width="830" height="252" alt="Bakatá">
+          <img class="bk-logo bk-logo--dark" src="<?php echo esc_url(get_theme_file_uri('assets/brand/logo-horizontal-oscuro.svg')); ?>" width="830" height="252" loading="lazy" alt="" aria-hidden="true">
         </a>
         <nav class="bk-header-desktop-nav" aria-label="<?php esc_attr_e('Navegación principal', 'bakata'); ?>">
           <?php foreach ($links as $url => $label) : ?>

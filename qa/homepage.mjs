@@ -96,6 +96,7 @@ async function checkLayout(width) {
       const bounds = await control.boundingBox();
       assert(bounds && bounds.width >= 44 && bounds.height >= 44, 'Header search target too small');
     }
+    assert.equal(await page.locator('.bk-hero__track').evaluate(el => getComputedStyle(el).columnGap), '2px', 'Hero slides keep a 2 px gap so a neighbour never shows at fractional zoom');
     const slides = page.locator('.bk-hero__slide');
     assert.equal(await slides.count(), 3, 'Hero carousel keeps three slides');
     for (const slide of await slides.all()) {
@@ -206,6 +207,40 @@ async function checkLayout(width) {
         imageLoaded: !!img?.complete && img.naturalWidth > 0 };
     });
     assert(layout.scrollWidth <= layout.viewport + 1, 'Horizontal overflow: ' + JSON.stringify(layout));
+    // The header strip, header bar and footer are full bleed: no side gap at any width.
+    const edges = await page.evaluate(() => ['.bk-header-strip', '.bk-store-header', '.bk-store-footer'].map(selector => {
+      const r = document.querySelector(selector).getBoundingClientRect();
+      return { selector, left: Math.round(r.left), right: Math.round(document.documentElement.clientWidth - r.right) };
+    }));
+    assert(edges.every(e => e.left === 0 && e.right === 0), 'Header and footer must reach both screen edges: ' + JSON.stringify(edges));
+    // Nothing may hang below the footer band: the page ends where the band ends.
+    // While the first-visit privacy card is open the page reserves room under the footer for it, on purpose.
+    const below = await page.evaluate(() => {
+      const card = document.querySelector('#bakata-consent');
+      if (card && getComputedStyle(card).display !== 'none') return 0;
+      return Math.round(document.documentElement.scrollHeight - (document.querySelector('.bk-store-footer').getBoundingClientRect().bottom + window.scrollY));
+    });
+    assert(below <= 1, 'Page must end with the footer band, found ' + below + ' px below it');
+    // Dark mode: the header toggle is a 44 px switch that sets data-theme and remembers the choice.
+    // It runs on its own page so the click does not move the keyboard focus used by the checks below.
+    const probe = await page.context().newPage();
+    try {
+      await openHome(probe);
+      const themeToggle = probe.locator('.bk-theme-toggle');
+      await visible(themeToggle, 'Theme toggle');
+      const toggleBox = await themeToggle.boundingBox();
+      assert(toggleBox && toggleBox.width >= 44 && toggleBox.height >= 44, 'Theme toggle target too small');
+      assert.equal(await themeToggle.getAttribute('aria-pressed'), 'false');
+      await themeToggle.click();
+      assert.equal(await themeToggle.getAttribute('aria-pressed'), 'true');
+      assert.equal(await probe.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
+      assert.equal(await probe.evaluate(() => localStorage.getItem('bakata-theme')), 'dark');
+      assert.equal(await probe.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(13, 12, 11)', 'Dark page background');
+      await themeToggle.click();
+      assert.equal(await probe.evaluate(() => document.documentElement.getAttribute('data-theme')), 'light');
+    } finally {
+      await probe.close();
+    }
     assert(layout.fonts.every(f => f.loaded), 'Local fonts did not load: ' + JSON.stringify(layout.fonts));
     assert(layout.imageLoaded, 'Hero image did not load');
     const menu = page.locator('.bk-header-menu > summary');

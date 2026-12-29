@@ -23,12 +23,13 @@ Los agentes **no entran al servidor**. La dueña corre cada paso desde PowerShel
 
 ## Qué está abierto
 
-La tienda se declaró en **vitrina** el 2026-12-25: se ve, no se compra. La comprobación del 2026-12-27 no coincide del todo: ver la fila «Carrito, pago y cuentas».
+La tienda se declaró en **vitrina** el 2026-12-25. La dueña confirmó el 2026-12-27 que **ya está en ventas**: la tabla de abajo refleja esa comprobación y lo que siga diciendo «vitrina» en otros documentos está viejo.
 
 | Parte | Estado |
 | --- | --- |
-| Home, tienda, buscador, páginas | públicos, solo lectura, `noindex` |
-| Carrito, pago y cuentas | **a confirmar con la dueña.** 2026-12-25: redirigían a la tienda. 2026-12-27 (público): `/cart/` 200, `/checkout/` 302 → `/cart/`, `/my-account/` 302 → `/shop/`; la Store API pública da 403 desde nginx; el nginx HTTPS lleva la señal de ventas y la guarda responde `bakata_sales_route_closed` (su modo ventas). No se sabe quién ni cuándo lo cambió |
+| Home, tienda, buscador, páginas | públicos, con `noindex` en la etiqueta meta y en la cabecera `X-Robots-Tag` (comprobado 2026-12-27) |
+| Páginas legales | publicadas (la dueña, 2026-12-27) y respondiendo 200 desde afuera: Contacto, Envíos, Términos y condiciones, Tratamiento de datos personales (`/privacy-policy/`) y Cambios, garantía y devoluciones (`/refund_returns/`). No se revisó su contenido |
+| Carrito, pago y cuentas | **modo ventas, confirmado por la dueña (2026-12-27).** 2026-12-25 redirigían a la tienda. 2026-12-27 (público): `/cart/` 200, `/checkout/` 302 → `/cart/` con el carrito vacío, `/my-account/` 302 → `/shop/`; la Store API pública da 403 desde nginx; el nginx HTTPS lleva la señal de ventas y la guarda responde `bakata_sales_route_closed` (su modo ventas) |
 | REST, AJAX, admin | solo administradores, por el guard `bakata-mvp-admin-guard.php`, **salvo el webhook de WhatsApp**: `GET` y `POST` exactos a `/wp-json/bakata-bcc/v1/webhook`, que valida solo el verify token y la firma (otro método, otra ruta, subruta o mayúsculas siguen cerrados; la barra final la normaliza WordPress y llega a la misma ruta). Dropify registra acciones AJAX anónimas, incluida la importación: **no quitar el guard sin reemplazarlo** |
 | Fotos subidas en WordPress | públicas siempre, sin tocar nada más: jpg, png, gif, webp y avif. Vale también para productos en borrador |
 | Fotos importadas de Dropi (`uploads/bakata-dropi/`) | cerradas al público, sin licencia; el admin las muestra por `bakata-private-dropi-media.php` |

@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Bakata\Core\Analytics;
 
+require_once __DIR__ . '/MetaPixel.php';
+
 final class Runtime
 {
     public static function register(): void
@@ -11,6 +13,7 @@ final class Runtime
         add_action('wp_footer', [self::class, 'render'], 99);
         add_action('bakata_analytics_commerce_event', [self::class, 'commerce'], 10, 1);
         WooTracker::register();
+        MetaPixel::register();
     }
 
     public static function activate(): void
@@ -63,6 +66,25 @@ final class Runtime
         $path = strtolower((string)parse_url((string)($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH));
         return str_contains($path, '/checkout') || str_contains($path, '/cart') || str_contains($path, '/my-account')
             || str_contains($path, '/account') || str_contains($path, 'order-received') || str_contains($path, 'payment');
+    }
+
+    private static function pixelIdOf(string $value): string
+    {
+        return preg_match('/\A[A-Za-z0-9_-]{1,80}\z/', $value) === 1 ? $value : '';
+    }
+
+    /** The pixel ID when it is configured and switched on, whatever the visitor chose: only for things that carry no data. */
+    public static function metaPixelConfigured(): string
+    {
+        $config = AnalyticsConfig::get();
+        return AnalyticsConfig::active('meta_pixel_id') ? self::pixelIdOf($config['meta_pixel_id']) : '';
+    }
+
+    /** The pixel ID only when consent, configuration and exclusions all allow sending to Meta. */
+    public static function metaPixelId(): string
+    {
+        $id = self::metaPixelConfigured();
+        return $id !== '' && ProviderGate::allowed('meta_pixel_id', self::consent(), self::excluded()) ? $id : '';
     }
 
     public static function commerce(Event $event): void
@@ -123,7 +145,7 @@ final class Runtime
         if (!self::sensitivePage() && ProviderGate::allowed('ga4_measurement_id', $consent, self::excluded()) && $ga !== '') echo '<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)}gtag("consent","default",'.$consentMode.');gtag("js",new Date);gtag("config","'.esc_js($ga).'");</script><script async src="https://www.googletagmanager.com/gtag/js?id='.esc_attr($ga).'" data-bakata-provider="ga4"></script>';
         if (!self::sensitivePage() && ProviderGate::allowed('gtm_container_id', $consent, self::excluded()) && $gtm !== '') echo '<script>window.dataLayer=window.dataLayer||[];window.gtag=window.gtag||function(){window.dataLayer.push(arguments)};gtag("consent","default",'.$consentMode.');(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({"gtm.start":new Date().getTime(),event:"gtm.js"});var f=d.getElementsByTagName(s)[0],j=d.createElement(s),dl=l!=="dataLayer"?"&l="+l:"";j.async=true;j.src="https://www.googletagmanager.com/gtm.js?id="+i+dl;j.dataset.bakataProvider="gtm";f.parentNode.insertBefore(j,f)})(window,document,"script","dataLayer","'.esc_js($gtm).'");</script>';
         if (!self::sensitivePage() && $clarity !== '' && ProviderGate::allowed('clarity_project_id', $consent, self::excluded())) echo '<script>(function(c,l,a,r,i,t,y){c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;t.dataset.bakataProvider="clarity";y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y)})(window,document,"clarity","script","'.esc_js($clarity).'" );</script>';
-        if (!self::sensitivePage() && $meta !== '' && ProviderGate::allowed('meta_pixel_id', $consent, self::excluded())) echo '<script>!function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?n.callMethod.apply(n,arguments):n.queue.push(n)};if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version="2.0";n.queue=[];t=b.createElement(e);t.async=!0;t.src=v;t.dataset.bakataProvider="meta";s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,document,"script","https://connect.facebook.net/en_US/fbevents.js");fbq("init","'.esc_js($meta).'");</script>';
+        if ($meta !== '' && ProviderGate::allowed('meta_pixel_id', $consent, self::excluded())) MetaPixel::render($meta);
         if ($config['enabled'] && $consent[ConsentManager::ANALYTICS]) echo '<script>(function(){if(window.__bakataAnalyticsRuntime)return;window.__bakataAnalyticsRuntime=true;window.dataLayer=window.dataLayer||[];var id=function(){if(window.crypto&&crypto.getRandomValues){var b=new Uint8Array(16);crypto.getRandomValues(b);return Array.from(b,function(x){return x.toString(16).padStart(2,"0")}).join("")}return "00000000000000000000000000000000"};var push=function(name,attrs){var e={event:name,event_id:id(),event_source:"storefront",event_version:1};Object.keys(attrs||{}).forEach(function(k){if(["page_type","product_id","quantity","result_count","item_count"].indexOf(k)>=0)e[k]=attrs[k]});window.dataLayer.push(e)};var body=document.body.className;var page=body.indexOf("woocommerce-shop")>=0?"catalog":(body.indexOf("single-product")>=0?"product":(body.indexOf("woocommerce-cart")>=0?"cart":(body.indexOf("woocommerce-checkout")>=0?"checkout":"other")));push("page_view",{page_type:page});var products=document.querySelectorAll(".products .product");if(products.length)push("view_item_list",{result_count:Math.min(products.length,1000000)});document.addEventListener("click",function(e){var el=e.target.closest&&e.target.closest(".add_to_cart_button");if(!el)return;var p=parseInt(el.getAttribute("data-product_id")||"0",10);if(p>0)push("add_to_cart",{product_id:p,quantity:1})},{passive:true})})();</script>';
     }
 }

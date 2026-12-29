@@ -12,6 +12,8 @@
 .bk-shop .woocommerce-ordering select { max-width: 100%; min-height: 44px; background: var(--bk-surface); color: var(--bk-text); border: 1px solid var(--bk-border); padding: .5rem; border-radius: var(--bk-radius-sm); font: inherit; }
 .bk-shop ul.products { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--bk-space-3); padding: 4px; margin: var(--bk-space-5) 0; list-style: none; clear: both; }
 .bk-shop ul.products::before, .bk-shop ul.products::after { display: none; }
+/* WooCommerce sets a ~22% width on li.product for columns-N lists; the grid cell must set the width. */
+.bk-shop ul.products[class*="columns-"] li.product { width: auto; }
 .bk-shop ul.products li.product { position: relative; float: none; width: auto; min-width: 0; margin: 0; padding: .75rem; background: var(--bk-surface); border: 1px solid var(--bk-surface-muted); border-radius: var(--bk-radius-lg); box-shadow: var(--bk-shadow); overflow-wrap: anywhere; display: flex; flex-direction: column; }
 .bk-shop ul.products li.product a img { width: 100%; aspect-ratio: 1; object-fit: contain; height: auto; border-radius: var(--bk-radius-sm); background: var(--bk-background); }
 .bk-shop ul.products li.product .woocommerce-loop-product__title { color: var(--bk-primary); font-family: var(--bk-heading); font-size: 1rem; font-weight: 700; line-height: 1.4; }

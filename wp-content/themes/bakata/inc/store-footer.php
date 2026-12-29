@@ -96,7 +96,7 @@ function bakata_render_footer(): string {
       <div class="bk-footer-inner">
         <div class="bk-footer-brand">
           <a href="<?php echo esc_url(home_url('/')); ?>"><img class="bk-logo" src="<?php echo esc_url(get_theme_file_uri('assets/brand/logo-negativo.svg')); ?>" width="830" height="252" loading="lazy" decoding="async" alt="Bakatá"></a>
-          <p><?php esc_html_e('Curado para tu día a día.', 'bakata'); ?></p>
+          <p><?php esc_html_e('Pa’ que tu día sea más fácil.', 'bakata'); ?></p>
           <p><?php esc_html_e('Descubre. Simplifica. Disfruta.', 'bakata'); ?></p>
         </div>
         <?php foreach ($groups as $group) :

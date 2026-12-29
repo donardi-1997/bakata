@@ -55,7 +55,8 @@
 
     // The footer link lives in the footer area of the page when the theme has one.
     if (opener) {
-      var bottom = document.querySelector('.bk-footer-bottom, footer');
+      // A selector list returns the first match in document order, which is the outer <footer>: ask for the band first.
+      var bottom = document.querySelector('.bk-footer-bottom') || document.querySelector('footer');
       if (bottom) bottom.appendChild(opener);
       opener.hidden = false;
       opener.addEventListener('click', function () {
