@@ -18,8 +18,17 @@ for (const test of [
   { name: 'buy-variable-stock', slug: 'ci-pdp-variable', quantity: '6', color: 'Verde', buy: true },
   { name: 'buy-variable-missing-selection', slug: 'ci-pdp-variable', quantity: '2', buy: true },
 ]) {
-  const context = await browser.newContext();
-  await context.route('**/*', route => new URL(route.request().url()).origin === base.origin ? route.continue() : route.abort());
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  // A rejected add never redirects. Never follow one: a Buy that slipped through would open checkout.
+  await context.route('**/*', async route => {
+    const request = route.request(), url = new URL(request.url());
+    const routes = [decodeURIComponent(url.pathname), ...url.searchParams.getAll('rest_route')];
+    if (url.origin !== base.origin || routes.some(path => /(?:^|\/)(?:checkout|wc\/store\/v\d+\/(?:checkout|batch))(?:\/|$)/i.test(path))) return route.abort();
+    if (request.method() !== 'POST' || !request.isNavigationRequest()) return route.continue();
+    const upstream = await route.fetch({ maxRedirects: 0 });
+    return upstream.status() < 300 ? route.fulfill({ response: upstream })
+      : route.fulfill({ status: 409, contentType: 'text/html', body: '<!doctype html><title>Unexpected redirect</title>' });
+  });
   const page = await context.newPage();
   try {
     await page.goto(new URL('product/' + test.slug + '/', base).href, { waitUntil: 'load' });
