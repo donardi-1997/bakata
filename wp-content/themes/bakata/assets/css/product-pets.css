@@ -1,0 +1,109 @@
+/* WooCommerce product landing for the heated pad; loaded only on its detail page. */
+.bk-product-detail div.product[id^="product-"]:has(> .bk-pet-intro) {
+  align-items: start;
+}
+.bk-pet-intro { display: grid; gap: var(--bk-space-3); }
+.bk-pet-intro .product_title { margin: 0; text-wrap: balance; }
+.bk-pet-intro .bk-story__kicker { text-transform: none; letter-spacing: normal; }
+.bk-pet-gallery {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--bk-space-2);
+  min-inline-size: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.bk-pet-choice {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: 0;
+  clip-path: inset(50%);
+}
+.bk-pet-photo { display: none; grid-column: 1 / -1; margin: 0 0 var(--bk-space-2); }
+.bk-pet-photo figcaption { margin-block-start: var(--bk-space-2); color: var(--bk-text-muted); font-size: var(--bk-size-small); }
+.bk-pet-crop { display: block; overflow: hidden; aspect-ratio: 1; background: var(--bk-surface-muted); border-radius: var(--bk-radius-lg); }
+.bk-pet-crop img { display: block; inline-size: 100%; block-size: 100%; object-fit: cover; }
+:is(.bk-pet-photo--dog, .bk-pet-thumb--dog) img { transform: scale(1.6); transform-origin: 37% 31%; }
+:is(.bk-pet-photo--control, .bk-pet-thumb--control) img { transform: scale(2.5); transform-origin: 86% 84%; }
+.bk-pet-thumb {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  gap: var(--bk-space-1);
+  align-items: center;
+  min-block-size: 44px;
+  padding: var(--bk-space-1);
+  border: 2px solid transparent;
+  border-radius: var(--bk-radius-md);
+  color: var(--bk-primary);
+  font-size: var(--bk-size-small);
+  text-align: center;
+  cursor: pointer;
+}
+.bk-pet-thumb .bk-pet-crop { aspect-ratio: 3 / 2; border-radius: var(--bk-radius-sm); }
+.bk-pet-thumb:hover { background: var(--bk-surface-muted); }
+.bk-pet-choice--cat:checked ~ .bk-pet-photo--cat,
+.bk-pet-choice--dog:checked ~ .bk-pet-photo--dog,
+.bk-pet-choice--control:checked ~ .bk-pet-photo--control { display: block; }
+.bk-pet-choice--cat:checked ~ .bk-pet-thumb--cat,
+.bk-pet-choice--dog:checked ~ .bk-pet-thumb--dog,
+.bk-pet-choice--control:checked ~ .bk-pet-thumb--control { border-color: var(--bk-primary); background: var(--bk-surface); }
+.bk-pet-choice--cat:focus-visible ~ .bk-pet-thumb--cat,
+.bk-pet-choice--dog:focus-visible ~ .bk-pet-thumb--dog,
+.bk-pet-choice--control:focus-visible ~ .bk-pet-thumb--control { outline: 2px solid var(--bk-primary); outline-offset: 2px; }
+.bk-pet-facts { display: grid; gap: var(--bk-space-4); }
+.bk-pet-facts dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  margin: 0;
+  border-radius: var(--bk-radius-md);
+  border: 1px solid var(--bk-surface-muted);
+  background: var(--bk-surface-muted);
+}
+.bk-pet-facts dl div { padding: var(--bk-space-3); background: var(--bk-surface); }
+.bk-pet-facts dt { color: var(--bk-text-muted); font-size: var(--bk-size-small); }
+.bk-pet-facts dd { margin: 0; color: var(--bk-primary); font-weight: 700; }
+.bk-pet-status, .bk-pet-care { margin: 0; padding: var(--bk-space-3); }
+.bk-pet-status { border: 1px solid var(--bk-border); border-radius: var(--bk-radius-md); }
+.bk-pet-care { border-inline-start: 3px solid var(--bk-accent-decorative); color: var(--bk-text-muted); font-size: var(--bk-size-small); }
+.bk-pet-actions { display: flex; flex-wrap: wrap; gap: var(--bk-space-2); }
+.bk-pet-button {
+  display: inline-grid;
+  align-items: center;
+  min-block-size: 44px;
+  border: 1px solid var(--bk-primary);
+  border-radius: var(--bk-radius-md);
+  padding: var(--bk-space-2) var(--bk-space-4);
+  background: var(--bk-primary);
+  color: var(--bk-on-primary);
+  font-weight: 700;
+  text-align: center;
+  text-decoration: none;
+}
+.bk-pet-button--secondary { background: var(--bk-surface); color: var(--bk-primary); }
+.bk-pet-button:hover { text-decoration: underline; }
+.bk-pet-band { padding: clamp(var(--bk-space-4), 4vw, var(--bk-space-7)); border-radius: var(--bk-radius-lg); background: var(--bk-surface); }
+.bk-pet-size { display: block; inline-size: 100%; max-inline-size: 28rem; margin-inline: auto; color: var(--bk-primary); }
+.bk-pet-size text { fill: currentColor; font-size: 21px; }
+.bk-pet-size__pad { fill: var(--bk-surface-muted); stroke: currentColor; }
+.bk-pet-steps { display: grid; gap: var(--bk-space-4); margin: var(--bk-space-4) 0 0; padding-inline-start: var(--bk-space-5); }
+.bk-pet-steps strong { display: block; color: var(--bk-primary); }
+.bk-pet-faq details { border-block-end: 1px solid var(--bk-border); }
+.bk-pet-faq summary { min-block-size: 44px; padding-block: var(--bk-space-3); color: var(--bk-primary); font-weight: 700; cursor: pointer; }
+.bk-product-detail div.product:has(> .bk-pet-intro) .summary .price:empty { display: none; }
+@media (min-width: 48rem) {
+  .bk-product-detail div.product[id^="product-"]:has(> .bk-pet-intro) { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .bk-pet-intro { grid-column: 2; grid-row: 1; }
+  .bk-pet-gallery { grid-column: 1; grid-row: 1 / span 2; }
+  .bk-product-detail div.product:has(> .bk-pet-intro) > .summary { grid-column: 2; grid-row: 2; }
+}
+@media (min-width: 64rem) {
+  .bk-pet-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--bk-space-6); }
+}
+@media (max-width: 22rem) {
+  .bk-pet-facts dl { grid-template-columns: minmax(0, 1fr); }
+}
