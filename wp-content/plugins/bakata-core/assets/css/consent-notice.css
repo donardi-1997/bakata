@@ -75,6 +75,8 @@
 /* The footer link: a quiet text button where the page ends (inside the theme footer when there is one). */
 .bakata-consent-preferences { display: flex; margin: 0 auto; padding-inline: 1rem; cursor: pointer; font-family: var(--bk-body, "Inter", system-ui, sans-serif); }
 .bk-footer-bottom .bakata-consent-preferences, footer .bakata-consent-preferences { display: inline-flex; margin: 0; padding-inline: 0; color: var(--bk-on-primary, #F7F4EE); }
+/* Outside the green footer band (the template-part footer wraps it) the page background is light: use the page ink and the page gutter. */
+footer > .bakata-consent-preferences { color: var(--bk-text, #1E1E1E); padding-inline: var(--bk-gutter, 1rem); }
 .bk-footer-bottom .bakata-consent-preferences:focus-visible { outline-color: var(--bk-on-primary, #F7F4EE); }
 
 /* While the card is open the page ends below it and scrolling keeps targets clear of it: no content moves. */

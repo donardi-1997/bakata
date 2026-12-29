@@ -103,6 +103,14 @@ try {
     const box = purpose => visitor.locator(`[data-bakata-choice="${purpose}"]`);
     const preferences = visitor.getByRole('button', { name: 'Preferencias de privacidad' });
     await visitor.goto(base.href, { waitUntil: 'load' });
+    // The link that reopens the choices must be readable on the page background.
+    const readable = await preferences.evaluate(button => {
+      const channel = value => { const v = value / 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; };
+      const luminance = color => { const [r, g, b] = color.match(/\d+/g).slice(0, 3).map(Number); return .2126 * channel(r) + .7152 * channel(g) + .0722 * channel(b); };
+      const high = luminance(getComputedStyle(button).color), low = luminance(getComputedStyle(document.body).backgroundColor);
+      return (Math.max(high, low) + .05) / (Math.min(high, low) + .05);
+    });
+    assert(readable >= 4.5, 'Privacy preferences link is not readable: contrast ' + readable.toFixed(2));
     await preferences.click();
     await box('advertising').check();
     if (dismissal === 'Cerrar') await visitor.getByRole('button', { name: 'Cerrar' }).click();
