@@ -212,6 +212,26 @@ async function checkLayout(width) {
       return { selector, left: Math.round(r.left), right: Math.round(document.documentElement.clientWidth - r.right) };
     }));
     assert(edges.every(e => e.left === 0 && e.right === 0), 'Header and footer must reach both screen edges: ' + JSON.stringify(edges));
+    // Dark mode: the header toggle is a 44 px switch that sets data-theme and remembers the choice.
+    // It runs on its own page so the click does not move the keyboard focus used by the checks below.
+    const probe = await page.context().newPage();
+    try {
+      await openHome(probe);
+      const themeToggle = probe.locator('.bk-theme-toggle');
+      await visible(themeToggle, 'Theme toggle');
+      const toggleBox = await themeToggle.boundingBox();
+      assert(toggleBox && toggleBox.width >= 44 && toggleBox.height >= 44, 'Theme toggle target too small');
+      assert.equal(await themeToggle.getAttribute('aria-pressed'), 'false');
+      await themeToggle.click();
+      assert.equal(await themeToggle.getAttribute('aria-pressed'), 'true');
+      assert.equal(await probe.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
+      assert.equal(await probe.evaluate(() => localStorage.getItem('bakata-theme')), 'dark');
+      assert.equal(await probe.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(13, 12, 11)', 'Dark page background');
+      await themeToggle.click();
+      assert.equal(await probe.evaluate(() => document.documentElement.getAttribute('data-theme')), 'light');
+    } finally {
+      await probe.close();
+    }
     assert(layout.fonts.every(f => f.loaded), 'Local fonts did not load: ' + JSON.stringify(layout.fonts));
     assert(layout.imageLoaded, 'Hero image did not load');
     const menu = page.locator('.bk-header-menu > summary');

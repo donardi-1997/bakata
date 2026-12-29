@@ -43,8 +43,12 @@ add_action('enqueue_block_assets', static function (): void {
         'bakata-cart' => 'assets/css/cart.css',
         'bakata-checkout' => 'assets/css/checkout.css',
         'bakata-account' => 'assets/css/account.css',
+        'bakata-dark' => 'assets/css/dark.css',
     ];
     foreach ($assets as $handle => $relative) {
+        if ($handle === 'bakata-dark' && is_admin()) {
+            continue; // The editor keeps the light theme.
+        }
         $path = get_theme_file_path($relative);
         if (!is_file($path)) {
             continue;
@@ -54,12 +58,27 @@ add_action('enqueue_block_assets', static function (): void {
             get_theme_file_uri($relative),
             match ($handle) {
                 'bakata-design-system' => ['bakata-brand-tokens', 'bakata-fonts'],
+                'bakata-dark' => ['bakata-design-system', 'bakata-header', 'bakata-hero', 'bakata-catalog', 'bakata-footer', 'bakata-shop', 'bakata-product', 'bakata-cart', 'bakata-checkout', 'bakata-account'],
                 'bakata-header', 'bakata-hero', 'bakata-catalog', 'bakata-footer', 'bakata-shop', 'bakata-product', 'bakata-cart', 'bakata-checkout', 'bakata-account' => ['bakata-design-system'],
                 default => [],
             },
             (string) filemtime($path)
         );
     }
+});
+
+/** Dark mode: tell the browser both schemes are supported and apply a saved choice before first paint. */
+add_action('wp_head', static function (): void {
+    echo '<meta name="color-scheme" content="light dark">' . "\n";
+    echo '<script>try{var t=localStorage.getItem("bakata-theme");if(t==="dark"||t==="light"){document.documentElement.setAttribute("data-theme",t);}}catch(e){}</script>' . "\n";
+}, 0);
+add_action('wp_enqueue_scripts', static function (): void {
+    $relative = 'assets/js/theme-toggle.js';
+    $path = get_theme_file_path($relative);
+    if (!is_file($path)) {
+        return;
+    }
+    wp_enqueue_script('bakata-theme-toggle', get_theme_file_uri($relative), [], (string) filemtime($path), ['strategy' => 'defer', 'in_footer' => true]);
 });
 
 require_once get_theme_file_path('inc/store-header.php');
