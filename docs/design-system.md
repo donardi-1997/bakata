@@ -31,5 +31,10 @@ Texto normal >=4.5:1, controles y foco >=3:1 respecto al fondo como objetivos. V
 
 Plus Jakarta Sans e Inter se sirven localmente tras ejecutar scripts/install-fonts.sh; las licencias OFL están versionadas. Se conserva fallback del sistema. No hay solicitudes a CDN de fuentes desde el navegador. Las medidas de escala, colores auxiliares, radios e iconos son propuestas técnicas derivadas del diseño aprobado.
 
+## Modo oscuro
+`assets/css/dark.css` solo redefine los tokens `--bk-*`; los valores claros siguen en `design-system.css`. Sigue la preferencia del navegador (`prefers-color-scheme`) y el botón de la cabecera (`.bk-theme-toggle`, creado por `assets/js/theme-toggle.js`) fija `html[data-theme="dark|light"]` y lo guarda en `localStorage` (`bakata-theme`, solo en ese dispositivo). Un script mínimo en `wp_head` aplica la elección guardada antes de pintar para evitar el parpadeo.
+
+En oscuro `--bk-primary` es terracota (sirve como tinta y como relleno con `--bk-on-primary` casi negro). Las zonas inversas (marco del hero, pie, `.bk-inverse`) redefinen `--bk-primary`, `--bk-on-primary` y `--bk-surface-muted` en su propio ámbito para conservar texto claro sobre fondo oscuro. El logo de la cabecera cambia a `logo-horizontal-oscuro.svg`. Los valores oscuros viven en `design-system.json` bajo `darkColor`; `scripts/check_design_system.py` comprueba que dark.css los contenga y mide los contrastes (texto >=4.5:1, bordes y foco >=3:1).
+
 ## Próximos pasos
 Construir hero, categorías y catálogo con APIs/bloques nativos; validar responsive y accesibilidad en navegador real. La cabecera y el favicon de fallback se documentan en docs/store-header.md.

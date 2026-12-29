@@ -18,6 +18,22 @@
     "error": "#A12532",
     "success": "#235B42"
   },
+  "darkColor": {
+    "background": "#0D0C0B",
+    "surface": "#161311",
+    "surfaceMuted": "#211C18",
+    "text": "#F3EEE6",
+    "textMuted": "#B9B0A4",
+    "primary": "#DB8660",
+    "primaryHover": "#EA9C78",
+    "onPrimary": "#140D09",
+    "accentDecorative": "#E39A75",
+    "accentText": "#EDA987",
+    "border": "#6E665D",
+    "focus": "#F2A683",
+    "error": "#FF8C98",
+    "success": "#6FD0A0"
+  },
   "spacing": {
     "1": "0.25rem",
     "2": "0.5rem",

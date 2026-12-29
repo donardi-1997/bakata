@@ -44,6 +44,31 @@ for a, b, minimum in [
     ratio = contrast(a, b)
     assert ratio >= minimum, f"{a}/{b}: {ratio:.2f} < {minimum}"
     print(f"{a}/{b}: {ratio:.2f}:1")
+dark = tokens["darkColor"]
+dark_css = (theme / "assets/css/dark.css").read_text()
+assert set(dark) == set(colors), "Dark palette must define every colour token"
+for key, value in dark.items():
+    slug = re.sub(r"[A-Z]", lambda m: "-" + m[0].lower(), key)
+    assert dark_css.count(f"--bk-{slug}: {value};") >= 2, f"Dark CSS drift: {key}"
+
+def dark_contrast(a, b):
+    light, low = sorted((luminance(dark[a]), luminance(dark[b])), reverse=True)
+    return (light + .05) / (low + .05)
+
+for a, b, minimum in [
+    ("text", "background", 4.5), ("text", "surface", 4.5),
+    ("textMuted", "background", 4.5), ("textMuted", "surface", 4.5),
+    ("textMuted", "surfaceMuted", 4.5), ("onPrimary", "primary", 4.5),
+    ("onPrimary", "primaryHover", 4.5), ("primary", "surfaceMuted", 4.5),
+    ("primary", "background", 4.5), ("primary", "surface", 4.5),
+    ("accentText", "background", 4.5), ("error", "surface", 4.5),
+    ("error", "background", 4.5), ("success", "surface", 4.5),
+    ("border", "surface", 3), ("border", "background", 3),
+    ("focus", "background", 3), ("focus", "surface", 3),
+]:
+    ratio = dark_contrast(a, b)
+    assert ratio >= minimum, f"dark {a}/{b}: {ratio:.2f} < {minimum}"
+    print(f"dark {a}/{b}: {ratio:.2f}:1")
 for path in (theme / "assets/brand").glob("*.svg"):
     ET.parse(path)
 sprite = ET.parse(theme / "assets/icons/sprite.svg")
