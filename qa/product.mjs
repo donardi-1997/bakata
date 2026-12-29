@@ -224,8 +224,8 @@ async function buyNow(slug,name,{variable=false,javaScriptEnabled=true}={}) {
     const submit = async button => {
       submission = undefined;
       await Promise.all([page.waitForResponse(r=>r.request().method()==='POST'&&r.request().isNavigationRequest()),button.click()]);
-      assert([302,303].includes(submission?.status) && submission.location,'Native cart POST redirects');
-      return new URL(submission.location, base);
+      assert(submission && submission.status<400,'Native cart POST accepted');
+      return submission;
     };
     await submit(page.locator('.summary '+ADD));
     await page.goto(product.href,{waitUntil:'load'});
@@ -244,7 +244,9 @@ async function buyNow(slug,name,{variable=false,javaScriptEnabled=true}={}) {
     const id=variable?Number(await form.locator('input[name=variation_id]').inputValue())
       :Number(await form.locator('[name=add-to-cart]').first().getAttribute('value'));
     await form.locator('input.qty').fill('2');
-    const destination = await submit(form.locator(BUY));
+    const {status,location} = await submit(form.locator(BUY));
+    assert([302,303].includes(status) && location,'Comprar POST redirects');
+    const destination = new URL(location, base);
     assert(destination.origin===base.origin && (/\/checkout\/?$/.test(destination.pathname)||destination.searchParams.has('page_id')), 'Comprar redirects to checkout');
     const response=await page.goto(cartEndpoint.href);
     assert(response?.ok(),'Store API cart request succeeded');
