@@ -96,6 +96,7 @@ async function checkLayout(width) {
       const bounds = await control.boundingBox();
       assert(bounds && bounds.width >= 44 && bounds.height >= 44, 'Header search target too small');
     }
+    assert.equal(await page.locator('.bk-hero__track').evaluate(el => getComputedStyle(el).columnGap), '2px', 'Hero slides keep a 2 px gap so a neighbour never shows at fractional zoom');
     const slides = page.locator('.bk-hero__slide');
     assert.equal(await slides.count(), 3, 'Hero carousel keeps three slides');
     for (const slide of await slides.all()) {
@@ -212,6 +213,9 @@ async function checkLayout(width) {
       return { selector, left: Math.round(r.left), right: Math.round(document.documentElement.clientWidth - r.right) };
     }));
     assert(edges.every(e => e.left === 0 && e.right === 0), 'Header and footer must reach both screen edges: ' + JSON.stringify(edges));
+    // Nothing may hang below the footer band: the page ends where the band ends.
+    const below = await page.evaluate(() => Math.round(document.documentElement.scrollHeight - (document.querySelector('.bk-store-footer').getBoundingClientRect().bottom + window.scrollY)));
+    assert(below <= 1, 'Page must end with the footer band, found ' + below + ' px below it');
     // Dark mode: the header toggle is a 44 px switch that sets data-theme and remembers the choice.
     // It runs on its own page so the click does not move the keyboard focus used by the checks below.
     const probe = await page.context().newPage();
