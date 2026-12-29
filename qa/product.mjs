@@ -10,7 +10,8 @@ assert(base.protocol === 'http:' && ['localhost','127.0.0.1'].includes(base.host
 const expectCart = process.env.BAKATA_EXPECT_CART_REDIRECT === '1';
 const cartPath = process.env.BAKATA_EXPECT_CART_PATH || '/cart/';
 assert(cartPath.startsWith('/') && !cartPath.startsWith('//') && !cartPath.includes('?') && !cartPath.includes('#'), 'Cart path must be local');
-const checkoutPath = process.env.BAKATA_EXPECT_CHECKOUT_PATH || '/checkout/';
+// Resolved against the store URL: works under a path prefix and with plain permalinks ('?page_id=N').
+const checkout = new URL(process.env.BAKATA_EXPECT_CHECKOUT_PATH || 'checkout/', base);
 const reports = new URL('./reports/',import.meta.url);
 await mkdir(reports,{recursive:true});
 const out = name => fileURLToPath(new URL(name,reports));
@@ -248,7 +249,7 @@ async function buyNow(slug,name,{variable=false,javaScriptEnabled=true}={}) {
     const {status,location} = await submit(form.locator(BUY));
     assert([302,303].includes(status) && location,'Comprar POST redirects');
     const destination = new URL(location, base);
-    assert.equal(destination.origin+destination.pathname.replace(/\/$/,'')+destination.search, base.origin+checkoutPath.replace(/\/$/,''), 'Comprar redirects to the configured checkout');
+    assert.equal(destination.href, checkout.href, 'Comprar redirects to the configured checkout');
     const response=await page.goto(cartEndpoint.href);
     assert(response?.ok(),'Store API cart request succeeded');
     const items=(await response.json()).items;
