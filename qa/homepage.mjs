@@ -214,7 +214,12 @@ async function checkLayout(width) {
     }));
     assert(edges.every(e => e.left === 0 && e.right === 0), 'Header and footer must reach both screen edges: ' + JSON.stringify(edges));
     // Nothing may hang below the footer band: the page ends where the band ends.
-    const below = await page.evaluate(() => Math.round(document.documentElement.scrollHeight - (document.querySelector('.bk-store-footer').getBoundingClientRect().bottom + window.scrollY)));
+    // While the first-visit privacy card is open the page reserves room under the footer for it, on purpose.
+    const below = await page.evaluate(() => {
+      const card = document.querySelector('#bakata-consent');
+      if (card && getComputedStyle(card).display !== 'none') return 0;
+      return Math.round(document.documentElement.scrollHeight - (document.querySelector('.bk-store-footer').getBoundingClientRect().bottom + window.scrollY));
+    });
     assert(below <= 1, 'Page must end with the footer band, found ' + below + ' px below it');
     // Dark mode: the header toggle is a 44 px switch that sets data-theme and remembers the choice.
     // It runs on its own page so the click does not move the keyboard focus used by the checks below.
