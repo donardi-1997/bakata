@@ -2,7 +2,8 @@
 .bk-hero { box-sizing: border-box; width: min(100%, var(--bk-wide)); margin: clamp(1rem, 3vw, 2rem) auto; padding-inline: var(--bk-gutter); }
 .bk-hero__title { margin: 0 0 var(--bk-space-4); max-width: none; font-size: clamp(1.25rem, 2.4vw, 1.75rem); letter-spacing: -.02em; }
 .bk-hero__frame { position: relative; overflow: hidden; border-radius: 1.75rem; background: var(--bk-primary); color: var(--bk-on-primary); }
-.bk-hero__track { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; }
+/* The 2 px gap keeps the neighbouring slide out of the frame when the frame sits on a half pixel (125 % zoom). */
+.bk-hero__track { display: flex; gap: 2px; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; }
 .bk-hero__track::-webkit-scrollbar { display: none; }
 .bk-hero__track:focus-visible { outline: 3px solid var(--bk-on-primary); outline-offset: -6px; }
 .bk-hero__slide { box-sizing: border-box; flex: 0 0 100%; min-width: 0; scroll-snap-align: start; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); align-items: center; gap: var(--bk-space-6); min-height: 32.5rem; padding: clamp(1.5rem, 4vw, 3.5rem) clamp(1.5rem, 4vw, 4rem) calc(var(--bk-hero-controls, 2.75rem) + 2.75rem); }
