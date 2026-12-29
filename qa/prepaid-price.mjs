@@ -17,6 +17,8 @@ const browser = await chromium.launch();
 const tags = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 const PREPAID = 'woo-mercado-pago-fake';
 const results = [], failures = [];
+// Comprar names the chosen price; the secondary button only adds.
+const ADD = '.single_add_to_cart_button:not(.bk-buy-now,[hidden])', BUY = '.single_add_to_cart_button.bk-buy-now';
 const money = text => Number(String(text).replace(/\D/g, ''));
 
 async function context(width, extra = {}) {
@@ -53,14 +55,15 @@ async function productPage(width) {
     assert.match(await options.nth(0).innerText(), /Pago anticipado\s+Ahorras \$ 10\.000\s+\$ 89\.900/);
     assert.match(await options.nth(1).innerText(), /Pago contra entrega\s+\$ 99\.900/);
     assert.doesNotMatch(await box.innerText(), /d[ií]as|h[aá]biles|horas|semanas/i, 'No delivery times');
-    const button = page.locator('.single_add_to_cart_button');
-    await page.waitForFunction(() => /^Comprar por/.test(document.querySelector('.single_add_to_cart_button')?.textContent || ''));
+    const button = page.locator(BUY);
+    await page.waitForFunction(() => /^Comprar por/.test(document.querySelector('.bk-buy-now')?.textContent || ''));
     assert.equal((await button.innerText()).trim(), 'Comprar por $ 89.900');
     await options.nth(1).locator('input').check();
     assert.equal((await button.innerText()).trim(), 'Comprar por $ 99.900');
     await options.nth(0).locator('input').check();
     assert.equal((await button.innerText()).trim(), 'Comprar por $ 89.900');
-    for (const handle of [options.nth(0), options.nth(1), button]) {
+    assert.equal((await page.locator(ADD).innerText()).trim(), 'Agregar al carrito');
+    for (const handle of [options.nth(0), options.nth(1), button, page.locator(ADD)]) {
       const area = await handle.boundingBox();
       assert(area.height >= 44 - 0.5 && area.width >= 44 - 0.5, 'Target at least 44 px: ' + JSON.stringify(area));
     }
@@ -82,7 +85,8 @@ async function plainProducts() {
     for (const slug of ['ci-pay-none', 'ci-pay-sale-below', 'ci-pdp-simple']) {
       await openProduct(page, slug);
       assert.equal(await page.locator('.bk-pay').count(), 0, 'No options for ' + slug);
-      assert.match((await page.locator('.single_add_to_cart_button').innerText()).trim(), /^Agregar al carrito/);
+      assert.equal((await page.locator(ADD).innerText()).trim(), 'Agregar al carrito');
+      assert.equal((await page.locator(BUY).innerText()).trim(), 'Comprar');
     }
     await openProduct(page, 'ci-pay-sale-above');
     assert.match(await page.locator('.bk-pay__option').nth(0).innerText(), /Ahorras \$ 5\.100\s+\$ 89\.900/);
@@ -95,8 +99,9 @@ async function plainProducts() {
     await openProduct(plain, 'ci-pay-regular');
     const text = await plain.locator('.bk-pay').innerText();
     assert(text.includes('$ 89.900') && text.includes('$ 99.900'), 'Both prices readable without JavaScript');
-    assert.equal((await plain.locator('.single_add_to_cart_button').innerText()).trim(), 'Agregar al carrito');
-    await Promise.all([plain.waitForLoadState('load'), plain.locator('.single_add_to_cart_button').click()]);
+    assert.equal((await plain.locator(ADD).innerText()).trim(), 'Agregar al carrito');
+    assert.equal((await plain.locator(BUY).innerText()).trim(), 'Comprar', 'No price on the button without JavaScript');
+    await Promise.all([plain.waitForLoadState('load'), plain.locator(ADD).click()]);
     // The block cart needs JavaScript to draw itself, so read the cart from the Store API.
     await plain.goto(new URL('wp-json/wc/store/v1/cart', base).href, { waitUntil: 'load' });
     const cart = JSON.parse(await plain.locator('body').innerText());
@@ -178,7 +183,7 @@ async function purchase({ slug = 'ci-pay-regular', qty = 1, preference, pay, sen
     await openProduct(page, slug);
     if (preference) await page.locator(`.bk-pay input[value="${preference}"]`).check();
     if (qty > 1) await page.locator('input.qty').fill(String(qty));
-    await Promise.all([page.waitForLoadState('load'), page.locator('.single_add_to_cart_button').click()]);
+    await Promise.all([page.waitForLoadState('load'), page.locator(ADD).click()]);
     await page.goto(new URL('cart/', base).href, { waitUntil: 'load' });
     await page.locator('.wc-block-cart-items__row').first().waitFor({ state: 'visible' });
     const prefGateway = preference === 'prepaid' ? PREPAID : 'cod';
@@ -264,7 +269,7 @@ async function missingPreference(hide, tag) {
   try {
     await openProduct(page, 'ci-pay-regular');
     await page.locator('.bk-pay input[value="cod"]').check(); // the product page still offers it: the gateway is enabled
-    await Promise.all([page.waitForLoadState('load'), page.locator('.single_add_to_cart_button').click()]);
+    await Promise.all([page.waitForLoadState('load'), page.locator(ADD).click()]);
     await page.goto(new URL('checkout/', base).href, { waitUntil: 'load' });
     await page.locator('main.bk-checkout .wc-block-checkout__form').waitFor({ state: 'visible' });
     await fillCheckout(page);
@@ -377,7 +382,7 @@ async function resumeCart() {
   const page = await ctx.newPage();
   try {
     await openProduct(page, 'ci-pay-regular');
-    await Promise.all([page.waitForLoadState('load'), page.locator('.single_add_to_cart_button').click()]);
+    await Promise.all([page.waitForLoadState('load'), page.locator(ADD).click()]);
     await page.goto(new URL('checkout/', base).href, { waitUntil: 'load' });
     await page.locator('main.bk-checkout .wc-block-checkout__form').waitFor({ state: 'visible' });
     await fillCheckout(page);

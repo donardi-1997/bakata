@@ -12,6 +12,8 @@ assert(cartPath.startsWith('/') && !cartPath.startsWith('//') && !cartPath.inclu
 const reports = new URL('./reports/', import.meta.url);
 await mkdir(reports, { recursive: true });
 const results = [], failures = [];
+// The secondary action keeps the reload contract; Comprar leaves the product page.
+const ADD = '.single_add_to_cart_button:not(.bk-buy-now,[hidden])';
 const browser = await chromium.launch();
 
 async function cart(page) {
@@ -27,7 +29,7 @@ async function cart(page) {
   });
 }
 
-async function run(slug, variable) {
+async function run(slug, variable, enter = false) {
   const context = await browser.newContext({ viewport: { width: 375, height: 900 } });
   await context.route('**/*', route => new URL(route.request().url()).origin === base.origin ? route.continue() : route.abort());
   const page = await context.newPage();
@@ -49,18 +51,18 @@ async function run(slug, variable) {
       const select = form.locator('select[name=attribute_color]');
       await page.waitForFunction(() => document.querySelector('.summary .single_add_to_cart_button')?.classList.contains('wc-variation-selection-needed'));
       await select.selectOption({ label: 'Verde' });
-      await page.waitForFunction(() => Number(document.querySelector('.summary input[name=variation_id]')?.value) > 0 && !document.querySelector('.summary .single_add_to_cart_button')?.classList.contains('disabled'));
+      await page.waitForFunction(() => Number(document.querySelector('.summary input[name=variation_id]')?.value) > 0 && !document.querySelector('.summary .single_add_to_cart_button:not(.bk-buy-now,[hidden])')?.classList.contains('disabled'));
       id = Number(await form.locator('input[name=variation_id]').inputValue());
     } else {
-      id = Number(await form.locator('[name=add-to-cart]').getAttribute('value'));
+      id = Number(await form.locator('[name=add-to-cart]').first().getAttribute('value'));
     }
     assert(id > 0, 'Expected fixture ID');
     await form.locator('input.qty').fill('2');
-    phase = 'add';
+    phase = enter ? 'enter' : 'add';
     const [post, destination] = await Promise.all([
       page.waitForResponse(r => r.request().isNavigationRequest() && r.request().method() === 'POST' && new URL(r.url()).origin === base.origin),
       page.waitForResponse(r => r.request().isNavigationRequest() && r.request().method() === 'GET' && r.request().redirectedFrom()?.method() === 'POST'),
-      form.locator('.single_add_to_cart_button').click()
+      enter ? form.locator('input.qty').press('Enter') : form.locator(ADD).click()
     ]);
     await page.waitForLoadState('load');
     assert(destination.ok(), 'Redirect destination succeeded');
@@ -86,10 +88,12 @@ async function run(slug, variable) {
     assert(navigation.slice(beforeReloadCount).every(n => n.method === 'GET'), 'Reload navigation must use only GET');
     const after = await cart(page);
     assert.deepEqual(after, before, 'ID, variation and quantity survive reload unchanged');
-    results.push({ slug, id, before, after, postStatus: post.status(), navigation });
+    results.push({ slug, enter, id, before, after, postStatus: post.status(), navigation });
   } catch (error) {
-    failures.push({ slug, phase, error: String(error), navigation });
-    await page.screenshot({ path: fileURLToPath(new URL('failure-product-reload-' + slug + '.png', reports)), fullPage: true }).catch(() => {});
+    const trigger = enter ? 'enter' : 'add';
+    failures.push({ slug, trigger, phase, error: String(error), navigation });
+    // The same product runs once per trigger: each failure keeps its own evidence.
+    await page.screenshot({ path: fileURLToPath(new URL('failure-product-reload-' + slug + '-' + trigger + '.png', reports)), fullPage: true }).catch(() => {});
   } finally {
     await context.close();
   }
@@ -98,6 +102,8 @@ async function run(slug, variable) {
 try {
   await run('ci-pdp-simple', false);
   await run('ci-pdp-variable', true);
+  await run('ci-pdp-simple', false, true);
+  await run('ci-pdp-variable', true, true);
 } finally {
   await browser.close();
   await writeFile(fileURLToPath(new URL('summary-product-reload.json', reports)), JSON.stringify({ results, failures }, null, 2));

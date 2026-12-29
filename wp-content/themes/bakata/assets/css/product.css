@@ -25,13 +25,23 @@
 .bk-product-detail .variations th, .bk-product-detail .variations td { display: block; text-align: start; }
 .bk-product-detail div.product form.cart .reset_variations { display: inline-block; color: var(--bk-primary); padding: .5rem 0; }
 .bk-product-detail div.product form.cart .single_add_to_cart_button { float: none; flex: 1 1 12rem; min-height: 48px; max-width: 100%; box-sizing: border-box; background: var(--bk-primary); color: var(--bk-on-primary); border-radius: var(--bk-radius-md); padding: .8rem 1rem; font: 600 1rem/1.4 var(--bk-body); white-space: normal; }
+/* Quantity and Buy share the top row; Add to cart matches their combined width. */
+.bk-product-detail div.product :is(form.cart,.woocommerce-variation-add-to-cart):has(> .bk-buy-now)::before,
+.bk-product-detail div.product :is(form.cart,.woocommerce-variation-add-to-cart):has(> .bk-buy-now)::after { content: none; } /* Native clearfix pseudo-elements would take a flex gap. */
+.bk-product-detail div.product :is(form.cart,.woocommerce-variation-add-to-cart):has(> .bk-buy-now) > .quantity:has(.qty:not([type="hidden"])) { flex: 0 0 min(5rem,34%); min-width: 0; margin: 0; }
+.bk-product-detail div.product :is(form.cart,.woocommerce-variation-add-to-cart):has(> .bk-buy-now) > .quantity .qty { width: 100%; margin: 0; }
+.bk-product-detail div.product :is(form.cart,.woocommerce-variation-add-to-cart):has(> .bk-buy-now) > .bk-buy-now { flex: 1 1 0; min-width: 0; margin: 0; border: 1px solid transparent; }
+.bk-product-detail div.product :is(form.cart,.woocommerce-variation-add-to-cart):has(> .bk-buy-now) > .single_add_to_cart_button:not(.bk-buy-now) { flex: 0 0 100%; margin: 0; }
+.bk-product-detail div.product form.cart:where(:has(> .bk-buy-now)) > .single_add_to_cart_button:not(.bk-buy-now),
+.bk-product-detail div.product form.cart :where(.woocommerce-variation-add-to-cart:has(> .bk-buy-now)) > .single_add_to_cart_button:not(.bk-buy-now) { background: var(--bk-surface); color: var(--bk-primary); border: 1px solid var(--bk-primary); }
+.bk-product-detail div.product form.cart .single_add_to_cart_button[hidden] { display: none; }
 .bk-product-detail div.product form.cart .single_add_to_cart_button:hover { background: var(--bk-primary-hover); color: var(--bk-on-primary); }
 .bk-product-detail div.product form.cart .single_add_to_cart_button.disabled, .bk-product-detail div.product form.cart .single_add_to_cart_button:disabled { background: var(--bk-surface-muted); color: var(--bk-text-muted); border: 1px solid var(--bk-border); opacity: 1; }
 .bk-product-detail .product_meta { color: var(--bk-text-muted); font-size: var(--bk-size-small); }
 .bk-product-detail .product_meta a, .bk-product-detail .woocommerce-review-link { color: var(--bk-primary); }
-.bk-product-detail .bk-product-service ul { padding: 0; margin: var(--bk-space-3) 0 0; list-style: none; }
+.bk-product-detail .bk-product-service ul { display: flex; flex-wrap: wrap; column-gap: var(--bk-space-5); padding: 0; margin: 0; list-style: none; }
 .bk-product-detail .bk-product-service a { display: inline-flex; align-items: center; min-height: 44px; }
-.bk-product-detail div.product > :is(.woocommerce-tabs,.related,.up-sells) { grid-column: 1 / -1; min-width: 0; }
+.bk-product-detail div.product > :is(.bk-product-service,.woocommerce-tabs,.related,.up-sells) { grid-column: 1 / -1; min-width: 0; }
 .bk-product-detail div.product .woocommerce-tabs { background: var(--bk-surface); border: 1px solid var(--bk-surface-muted); border-radius: var(--bk-radius-lg); padding: clamp(1rem,3vw,2rem); box-sizing: border-box; }
 .bk-product-detail div.product .woocommerce-tabs ul.tabs { display: flex; flex-wrap: wrap; gap: .5rem; padding: 0; }
 .bk-product-detail div.product .woocommerce-tabs ul.tabs::before, .bk-product-detail div.product .woocommerce-tabs ul.tabs li::before, .bk-product-detail div.product .woocommerce-tabs ul.tabs li::after { display: none; }

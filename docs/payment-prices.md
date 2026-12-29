@@ -30,7 +30,7 @@ Un pedido con dos precios posibles guarda el tipo de pago que determinó el tota
 
 ## Ficha de producto
 
-Tema: `inc/store-payment-options.php`, `assets/js/payment-options.js`, `assets/css/product.css`. Se muestran «Pago anticipado» (precio y «Ahorras $ X») y «Pago contra entrega» (precio), «Envío incluido.» y el botón «Comprar por $ X» de la opción elegida (con JavaScript; sin él se leen ambos precios y el formulario nativo funciona). Si la tienda no tiene una pasarela habilitada de un tipo, esa opción no se muestra. La elección viaja en el formulario como `bakata_pay_pref`: solo preselecciona el medio en el pago, nunca fija un precio. No se mencionan tiempos de envío. «Envío incluido» es la palabra de la dueña: T3 debe configurar el envío para que sea cierto.
+Tema: `inc/store-payment-options.php`, `assets/js/payment-options.js`, `assets/css/product.css`. Se muestran «Pago anticipado» (precio y «Ahorras $ X») y «Pago contra entrega» (precio), «Envío incluido.» y el botón «Comprar por $ X» de la opción elegida (con JavaScript; sin él dice «Comprar», se leen ambos precios y el formulario nativo funciona). «Agregar al carrito» no muestra precio; los dos botones envían la preferencia. Si la tienda no tiene una pasarela habilitada de un tipo, esa opción no se muestra. La elección viaja en el formulario como `bakata_pay_pref`: solo preselecciona el medio en el pago, nunca fija un precio. No se mencionan tiempos de envío. «Envío incluido» es la palabra de la dueña: T3 debe configurar el envío para que sea cierto.
 
 ## Probarlo en local
 

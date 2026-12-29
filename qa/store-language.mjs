@@ -131,7 +131,7 @@ try {
   forbidText('product', text, [/Add to cart/i, ...NEVER]);
 
   // 2. Add to cart: notice.
-  await page.locator('.single_add_to_cart_button').first().click();
+  await page.locator('.single_add_to_cart_button:not(.bk-buy-now,[hidden])').first().click();
   await page.waitForLoadState('load');
   await page.waitForTimeout(1200);
   text = await capture('02-added-notice');
@@ -170,7 +170,7 @@ try {
 
   // 6. Bank transfer order (second payment method).
   await page.goto(url(`product/${slug}/`), { waitUntil: 'load' });
-  await page.locator('.single_add_to_cart_button').first().click();
+  await page.locator('.single_add_to_cart_button:not(.bk-buy-now,[hidden])').first().click();
   await page.waitForLoadState('load');
   await page.waitForTimeout(1000);
   await page.goto(url('checkout/'), { waitUntil: 'load' });
@@ -189,7 +189,7 @@ try {
   await fresh.route('**/*', route => new URL(route.request().url()).origin === base.origin ? route.continue() : route.abort());
   const visitor = await fresh.newPage();
   await visitor.goto(url(`product/${slug}/`), { waitUntil: 'load' });
-  await visitor.locator('.single_add_to_cart_button').first().click();
+  await visitor.locator('.single_add_to_cart_button:not(.bk-buy-now,[hidden])').first().click();
   await visitor.waitForLoadState('load');
   await visitor.waitForTimeout(1000);
   await visitor.goto(url('checkout/'), { waitUntil: 'load' });

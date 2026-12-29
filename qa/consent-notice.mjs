@@ -43,7 +43,7 @@ const VIEWPORTS = process.env.BAKATA_CONSENT_VIEWPORTS
   : [[320, 568], [390, 844], [768, 1024], [1440, 900]];
 const PAGES = { home: '/', product: productPath, cart: '/cart/', checkout: '/checkout/', order: orderPath };
 const TARGETS = {
-  product: ['.single_add_to_cart_button'],
+  product: ['.single_add_to_cart_button:not(.bk-buy-now,[hidden])', '.single_add_to_cart_button.bk-buy-now'],
   cart: ['.checkout-button, .wc-block-cart__submit-button'],
   checkout: ['#place_order, .wc-block-components-checkout-place-order-button', '.wp-block-woocommerce-checkout-payment-block, .wc_payment_methods'],
 };

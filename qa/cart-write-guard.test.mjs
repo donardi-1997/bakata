@@ -24,6 +24,26 @@ const nativeRemoveRequest = {
 };
 const removeBatch = nativeBatch([nativeRemoveRequest])[0];
 
+// The product form names the product twice (hidden field and add button). Only that
+// identical repeat is accepted; Comprar (checkout) is never an allowed synthetic write.
+const repeated = (values, extra = {}) => {
+  const base = multipart({ bakata_product_redirect: '1', quantity: '1', ...extra });
+  const boundary = /boundary=(.+)$/.exec(base.contentType)[1];
+  const parts = values.map(value => `--${boundary}\r\nContent-Disposition: form-data; name="add-to-cart"\r\n\r\n${value}\r\n`).join('');
+  return { contentType: base.contentType, postData: parts + base.postData };
+};
+const productUrl = `${origin}/product/qa-organizador-sintetico/`;
+assert.equal(Boolean(isAllowedCartWrite({ method: 'POST', url: productUrl, ...repeated(['10', '10']) })), true);
+assert.equal(Boolean(isAllowedCartWrite({ method: 'POST', url: productUrl, ...repeated(['11', '10']) })), false);
+assert.equal(Boolean(isAllowedCartWrite({ method: 'POST', url: productUrl, ...repeated(['10', '11']) })), false);
+assert.equal(Boolean(isAllowedCartWrite({ method: 'POST', url: productUrl, ...repeated(['10', '10'], { bakata_buy_now: '1' }) })), false);
+for (const ids of [['10', '10', '10'], ['10', '10', '10', '10']]) {
+  assert.equal(Boolean(isAllowedCartWrite({ method: 'POST', url: productUrl, ...repeated(ids) })), false,
+    'Native submit has at most two product ID fields');
+}
+assert.equal(Boolean(isAllowedCartWrite({ method: 'POST', url: `${productUrl}?unexpected=1`, ...repeated(['10', '10']) })), false,
+  'Duplicate ID is only allowed on the query-free product form');
+
 const nativeAdd = multipart({
   'bakata_product_redirect': '1',
   quantity: '1',

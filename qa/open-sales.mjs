@@ -84,7 +84,7 @@ await page.waitForURL(/\/cart\/$/);
 mark('product page: add with quantity');
 await go('/product/lampara-solar/');
 await page.locator('input.qty').fill('2');
-await page.locator('button.single_add_to_cart_button').click();
+await page.locator('button.single_add_to_cart_button:not(.bk-buy-now,[hidden])').click();
 await page.waitForLoadState('load');
 mark('cart: look');
 await go('/cart/');
