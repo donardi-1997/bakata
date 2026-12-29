@@ -97,6 +97,8 @@ require_once get_theme_file_path('inc/store-payment-options.php');
 
 require_once get_theme_file_path('inc/store-product-story.php');
 
+require_once get_theme_file_path('inc/store-product-pets.php');
+
 require_once get_theme_file_path('inc/store-cart.php');
 
 require_once get_theme_file_path('inc/store-checkout.php');

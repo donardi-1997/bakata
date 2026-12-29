@@ -24,6 +24,12 @@ QA: `qa/product.mjs` cubre el visor (siguiente, miniatura, flechas, deslizar, di
 
 Pendiente: revisar la ficha real con las fotos de la dueña (los archivos deben llamarse como arriba), lector de pantalla y dispositivos físicos.
 
+## Ficha del cojín térmico para mascotas
+
+`inc/store-product-pets.php` modifica únicamente la ficha pública del slug `cojin-para-asiento-con-calefaccion`. Conserva la cabecera, las migas, los enlaces de ayuda y las reglas nativas de precio y compra. Sustituye la galería, el encabezado y el texto de proveedor por las vistas aprobadas del gato, el perro y el control, las medidas y el uso supervisado. No muestra fotos de sueño o guacal, incluso si una es la imagen destacada. El detalle del control es un recorte de la misma foto del gato. Si falta un archivo aprobado, se omite la vista sin recurrir a una foto excluida. No modifica datos del producto, inventario ni checkout.
+
+Para verificar en una réplica aislada: crea el producto con el slug anterior, sin precio, descripción `Texto anterior: asiento de su automóvil.` y las imágenes aprobadas (`Gato-atigrado-en-manta-termica-уют-3.png` y `Refugio-acogedor-para-perro-en-la-nieve-2.png`) en la galería. Usa una foto excluida como destacada. Crea `ci-control-pad` con título `Control WooCommerce`, la misma descripción, precio y stock disponible. Con las dependencias de `qa` instaladas, ejecuta `BAKATA_BASE_URL=http://localhost:19145 node qa/product-pets.mjs`. Solo permite GET al origen local y no añade productos al carrito.
+
 ## Corrección de inicialización de variantes
 En la ejecución 45813023496, todas las comprobaciones de layout/axe, compra simple y agotado pasaron; la prueba variable leyó el botón antes de terminar la inicialización asíncrona nativa (WooCommerce 11.3.1, add-to-cart-variation.js). QA espera el estado observable selection-needed/disabled, ID de variante cero y selector vacío. Al seleccionar Verde espera el estado enabled y un ID válido; al limpiar vuelve a comprobar el estado no seleccionado y luego selecciona otra vez, verificando el mismo ID. Se mantienen la compra de dos unidades, la comprobación de variante y Store API. No se modifica el motor WooCommerce ni se introducen pausas fijas. Pendiente resultado CI.
 
