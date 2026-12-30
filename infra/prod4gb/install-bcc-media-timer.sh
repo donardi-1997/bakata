@@ -94,7 +94,12 @@ undo() {
     if [ "$KEEP_ENABLED" = 1 ]; then systemctl stop "$TMR" >/dev/null 2>&1 || true
     else systemctl disable --now "$TMR" >/dev/null 2>&1 || true; fi
     systemctl stop "$SVC" >/dev/null 2>&1 || true
-    launcher_stopped || { echo "timer or service still active, enablement not restored, or systemd did not answer; units left in place" >&2; return 1; }
+    if ! launcher_stopped; then
+      if [ "$MODE" = --rollback ]; then
+        echo "the timer or the service is still enabled or active (or systemd did not answer); the units were left in place, run --rollback again" >&2
+      else echo "timer or service still active, enablement not restored, or systemd did not answer; units left in place" >&2; fi
+      return 1
+    fi
   fi
   # Called inside `||` lists, where errexit is off: every step is checked by hand.
   if [ "$RM_SVC" = 1 ]; then rm -f -- "$UNITS/$SVC" || { echo "could not remove $SVC" >&2; return 1; }; fi
@@ -141,15 +146,16 @@ fi
 if [ "$S1$S2" = samesame ] && timer_on; then echo "already applied; nothing to do"; exit 0; fi
 lint || { echo "the units failed systemd-analyze verify; nothing changed" >&2; exit 5; }
 
-# A retry can start an enabled timer that is inactive or failed, but does not own its enablement.
+# A retry does not own persistent enablement. An active timer may need its missing service repaired.
 if [ "$S2" = same ]; then
   case "$(systemctl is-enabled "$TMR" 2>/dev/null || true)" in
     enabled)
       case "$(systemctl is-active "$TMR" 2>/dev/null || true)" in
         inactive|failed) KEEP_ENABLED=1 ;;
-        *) echo "cannot verify an inactive timer before retry; nothing changed" >&2; exit 2 ;;
-      esac ;;
-    disabled) ;;
+        active) [ "$S1" != missing ] || KEEP_ENABLED=1 ;;
+      esac
+      [ "$KEEP_ENABLED" = 1 ] || { echo "cannot verify an inactive timer before retry; nothing changed" >&2; exit 2; } ;;
+    disabled|enabled-runtime) ;;
     *) echo "cannot verify existing timer enablement; nothing changed" >&2; exit 2 ;;
   esac
 fi

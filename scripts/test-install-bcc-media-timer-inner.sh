@@ -17,7 +17,7 @@ SD=/rehearsal/sysd; mkdir -p $SD
 echo "$*" >> $SD/calls.log
 case "$1" in
   daemon-reload) [ "${FAIL:-}" = reload ] && exit 1; exit 0 ;;
-  enable) [ "${FAIL:-}" = enable ] && exit 1; touch $SD/enabled $SD/active; exit 0 ;;
+  enable) [ "${FAIL:-}" = enable ] && exit 1; rm -f $SD/enabled-runtime; touch $SD/enabled $SD/active; exit 0 ;;
   disable) [ "${FAIL:-}" = disable ] && exit 1; rm -f $SD/enabled $SD/active; exit 0 ;;
   stop) [[ "$2" == *.timer ]] && rm -f $SD/active; exit 0 ;;
   start) [[ "$2" == *.timer ]] && { rm -f $SD/timer-failed; touch $SD/active; exit 0; }
@@ -38,6 +38,7 @@ case "$1" in
              [ -e $SD/timer-failed ] && { echo failed; exit 3; }; echo inactive; exit 3 ;;
   is-enabled) [ -e /rehearsal/.blind ] && exit 1
               [ -e $SD/enabled ] && { echo enabled; exit 0; }
+              [ -e $SD/enabled-runtime ] && { echo enabled-runtime; exit 0; }
               if [ ! -e /rehearsal/units/$2 ]; then echo 'unit file does not exist' >&2; exit 1; fi
               echo disabled; exit 1 ;;
 esac
@@ -132,8 +133,16 @@ for failure in recovered login; do
   fi
   t '[ -e $SD/enabled ] && [ ! -e $SD/timer-failed ] && [ "$(sha256sum $U/$SVC $U/$TMR)" = "$before" ] && tail -n +$((mark+1)) $SD/calls.log | grep -qx "start $TMR" && ! tail -n +$((mark+1)) $SD/calls.log | grep -Eq "^(enable|disable) " && ! staged && wpcron_intact' "retry from failed preserves enablement, pinned units and WP-Cron ($failure)"
 done
-fresh; run --apply; export FAIL=disable; run --rollback; unset FAIL
-t '[ $RC = 1 ] && grep -q "still" $OUT && [ -e $U/$TMR ] && [ -e $U/$SVC ]' "rollback does not claim success, and keeps the units, when systemd could not stop the timer"
+for state in active inactive; do
+  fresh; run --apply; mv $SD/enabled $SD/enabled-runtime; [ "$state" = active ] || rm -f $SD/active
+  before=$(sha256sum $U/$SVC $U/$TMR); run --apply
+  t '[ "$RC" = 0 ] && grep -qx "applied: the media timer runs every minute and the first run succeeded (a release without bin/bcc-media.php only no-ops)" "$OUT" && [ -e $SD/enabled ] && [ ! -e $SD/enabled-runtime ] && [ -e $SD/active ] && [ "$(sha256sum $U/$SVC $U/$TMR)" = "$before" ] && ! staged && wpcron_intact' "apply persists runtime-only enablement ($state)"
+done
+fresh; run --apply; rm -f $U/$SVC; run --apply
+t '[ "$RC" = 0 ] && grep -qx "applied: the media timer runs every minute and the first run succeeded (a release without bin/bcc-media.php only no-ops)" "$OUT" && [ -e $SD/enabled ] && [ -e $SD/active ] && cmp -s $U/$SVC /work/bakata-bcc-media.service && cmp -s $U/$TMR /work/bakata-bcc-media.timer && ! staged && wpcron_intact' "apply repairs a missing service beside an active enabled timer"
+fresh; run --apply; before=$(sha256sum $U/$SVC $U/$TMR); export FAIL=disable
+bash $R/pkg/install-bcc-media-timer.sh --rollback >$R/stdout 2>$R/stderr; RC=$?; unset FAIL
+t '[ "$RC" = 1 ] && [ ! -s "$R/stdout" ] && cmp -s "$R/stderr" <(printf "%s\n" "undoing what this run installed" "the timer or the service is still enabled or active (or systemd did not answer); the units were left in place, run --rollback again") && [ -e $SD/enabled ] && [ "$(sha256sum $U/$SVC $U/$TMR)" = "$before" ] && ! staged && wpcron_intact' "failed rollback keeps the units and original retry instruction"
 fresh; run --apply; touch $R/.blind; run --rollback; rm -f $R/.blind
 t '[ $RC = 1 ] && [ -e $U/$TMR ]' "rollback does not trust a systemd that gives no answer: it exits 1 and keeps the units"
 fresh; run --apply; export FAIL=svcactive; run --rollback; unset FAIL
