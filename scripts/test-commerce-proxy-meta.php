@@ -8,7 +8,12 @@ namespace Bakata\Core\Commerce {
     function curl_init(string $url) { ++$GLOBALS['inits']; $GLOBALS['last'] = $url; return new \stdClass(); }
     function curl_setopt_array($h, array $o): bool { $GLOBALS['opts'] = $o; return true; }
     function curl_setopt($h, int $k, $v): bool { return true; }
-    function curl_exec($h) { ($GLOBALS['opts'][CURLOPT_WRITEFUNCTION])($h, '{"messages":[{"id":"wamid.x"}]}'); return true; }
+    function curl_exec($h) {
+        // $GLOBALS['offer']: bytes the server tries to send; $GLOBALS['broken']: the connection fails.
+        $data = isset($GLOBALS['offer']) ? str_repeat('a', $GLOBALS['offer']) : '{"messages":[{"id":"wamid.x"}]}';
+        $taken = ($GLOBALS['opts'][CURLOPT_WRITEFUNCTION])($h, $data);
+        return !isset($GLOBALS['broken']) && $taken === strlen($data);
+    }
     function curl_getinfo($h, ?int $o = null) { return 200; }
     function curl_errno($h): int { return 0; }
     function curl_close($h): void {}
@@ -98,5 +103,46 @@ ck(CatalogProxy::request($guard, ['method' => 'POST'], $send) === $guard, 'earli
 ck(CatalogProxy::request(false, ['method' => 'GET'], 'https://example.invalid/') === false, 'unrelated host intercepted');
 // The new provider gives anonymous visitors no other provider's routes.
 $denied('GET', 'https://api.dropi.co/integrations/categories/', ['Accept' => 'application/json']);
+// Incoming media: one metadata route on Graph and the exact media host.
+$M = 'https://lookaside.fbsbx.com';
+$file = "$M/whatsapp_business/attachments/?mid=123456&ext=1700000000&hash=abc";
+$bearer = ['Authorization' => 'Bearer synthetic'];
+$meta = "$G/v24.0/99887766?phone_number_id=11111";
+ck(is_array($run('GET', $meta, $headers, '')) && $GLOBALS['inits'] === 1, 'media metadata route');
+ck($GLOBALS['opts'][CURLOPT_TIMEOUT] === 20, 'metadata keeps the ordinary timeout');
+ck(is_array($run('GET', $file, $bearer, '')) && $GLOBALS['inits'] === 1 && $GLOBALS['last'] === $file, 'media host without a user');
+$o = $GLOBALS['opts'];
+ck($o[CURLOPT_PROXY] === 'https://bakata-commerce-proxy:8443' && $o[CURLOPT_FOLLOWLOCATION] === false && $o[CURLOPT_MAXREDIRS] === 0
+    && $o[CURLOPT_SSL_VERIFYPEER] === true && $o[CURLOPT_TIMEOUT] === 30, 'media transport options');
+// The media cap is 16 MB, and only there.
+$write = $o[CURLOPT_WRITEFUNCTION];
+ck($write(null, str_repeat('a', 16 * 1024 * 1024 - 100)) > 0 && $write(null, str_repeat('a', 1000)) === 0, 'media response cap');
+$run('GET', $meta, $headers, '');
+ck($GLOBALS['opts'][CURLOPT_WRITEFUNCTION](null, str_repeat('a', 600000)) === 0, 'metadata keeps the 512 KiB cap');
+foreach (["$G/v24.0/99887766", "$G/v24.0/99887766?phone_number_id=99999", "$meta&x=1", "$G/v23.0/99887766?phone_number_id=11111",
+    "$G/v24.0/abc?phone_number_id=11111", "$G/v24.0/1234?phone_number_id=11111", "$G/v24.0/22222?phone_number_id=11111",
+    "$G/v24.0/11111?phone_number_id=11111", "$G/v24.0/99887766/x?phone_number_id=11111"] as $url) {
+    $denied('GET', $url);
+}
+$denied('DELETE', $meta);
+foreach (['http://lookaside.fbsbx.com/a', 'https://lookaside.fbsbx.com:8443/a', 'https://u@lookaside.fbsbx.com/a',
+    'https://lookaside.fbsbx.com./a', 'https:/lookaside.fbsbx.com/a', "$M/a#f"] as $url) {
+    $denied('GET', $url, $bearer);
+}
+$denied('POST', $file, $bearer, 'post');
+$denied('GET', $file, [], 'no token');
+$denied('GET', $file, $bearer + ['Cookie' => 'a=b'], 'cookie');
+ck(CatalogProxy::request(false, ['method' => 'GET'], 'https://scontent.fbsbx.com/a') === false, 'other fbsbx hosts are not opened by this adapter');
+// Stopping at the size limit is told apart from a network failure, only for a media file.
+$code = static function (string $url, array $h) use ($run): string { $r = $run('GET', $url, $h, ''); return $r instanceof WP_Error ? $r->code : 'response'; };
+$GLOBALS['offer'] = 16 * 1024 * 1024 + 1;
+ck($code($file, $bearer) === 'commerce_proxy_media_too_large', 'media over the cap');
+$GLOBALS['offer'] = 600000;
+ck($code($meta, $headers) === 'commerce_proxy_transport', 'other overflows keep their error');
+$GLOBALS['offer'] = 10; $GLOBALS['broken'] = true;
+ck($code($file, $bearer) === 'commerce_proxy_transport', 'a broken media transfer is a transport failure');
+unset($GLOBALS['offer'], $GLOBALS['broken']);
+$GLOBALS['settings'] = [];
+$denied('GET', $file, $bearer, 'WhatsApp not configured');
 echo json_encode(['status' => 'PASS']) . "\n";
 }
