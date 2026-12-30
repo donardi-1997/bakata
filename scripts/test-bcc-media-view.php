@@ -103,4 +103,16 @@ $denied=static function():array{try{ob_start();Admin::media();}catch(Died $e){re
 $GLOBALS['can']=false;ok($denied()===[403,''],'without the panel capability nothing is sent');
 $GLOBALS['can']=true;$GLOBALS['nonce']=false;ok($denied()===[403,''],'without the nonce nothing is sent');
 
+
+// Only a canonical positive number names a message: nothing is cast into one.
+$GLOBALS['nonce']=true;$finished=false;
+register_shutdown_function(static function()use(&$finished):void{if(!$finished){fwrite(STDERR,"BCC media view: a non-canonical id reached a file\n");exit(1);}});
+foreach([$image.'junk','-'.$image,'0','',' '.$image,$image.' ','0'.$image,'+'.$image,$image.'.0',$image."\n",str_repeat('9',30),[(string)$image]] as $bad){
+    $_GET=['id'=>$bad];ok($denied()===[404,''],'404 for id '.var_export($bad,true));
+}
+// A canonical id goes on to the lookup (this stub has no database, so reaching it throws).
+$_GET=['id'=>(string)$image];$looked=false;
+ob_start();try{Admin::media();}catch(Died){}catch(Throwable){$looked=true;}ob_end_clean();
+ok($looked,'a canonical id is looked up');
+$finished=true;
 echo "BCC media view: OK\n";

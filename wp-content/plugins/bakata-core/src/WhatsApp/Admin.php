@@ -201,8 +201,8 @@ final class Admin
     /** Serves one stored file to someone who can open the panel. The request names a local message, nothing of Meta's. */
     public static function media(): void
     {
-        self::begin('media');$id=isset($_GET['id'])&&is_string($_GET['id'])?absint($_GET['id']):0;
-        $file=MediaLibrary::fromWordPress(self::store())->response($id,isset($_SERVER['HTTP_RANGE'])&&is_string($_SERVER['HTTP_RANGE'])?$_SERVER['HTTP_RANGE']:'');
+        self::begin('media');$id=isset($_GET['id'])&&is_string($_GET['id'])&&preg_match('/\A[1-9][0-9]{0,17}\z/D',$_GET['id'])===1?(int)$_GET['id']:0; // never cast into an id
+        $file=$id===0?null:MediaLibrary::fromWordPress(self::store())->response($id,isset($_SERVER['HTTP_RANGE'])&&is_string($_SERVER['HTTP_RANGE'])?$_SERVER['HTTP_RANGE']:'');
         if($file===null)wp_die('El archivo no está disponible.','',['response'=>404]);
         while(ob_get_level()>0)ob_end_clean(); // nothing may be added around the bytes
         self::stream($file);

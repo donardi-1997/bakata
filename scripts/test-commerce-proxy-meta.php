@@ -8,7 +8,12 @@ namespace Bakata\Core\Commerce {
     function curl_init(string $url) { ++$GLOBALS['inits']; $GLOBALS['last'] = $url; return new \stdClass(); }
     function curl_setopt_array($h, array $o): bool { $GLOBALS['opts'] = $o; return true; }
     function curl_setopt($h, int $k, $v): bool { return true; }
-    function curl_exec($h) { ($GLOBALS['opts'][CURLOPT_WRITEFUNCTION])($h, '{"messages":[{"id":"wamid.x"}]}'); return true; }
+    function curl_exec($h) {
+        // $GLOBALS['offer']: bytes the server tries to send; $GLOBALS['broken']: the connection fails.
+        $data = isset($GLOBALS['offer']) ? str_repeat('a', $GLOBALS['offer']) : '{"messages":[{"id":"wamid.x"}]}';
+        $taken = ($GLOBALS['opts'][CURLOPT_WRITEFUNCTION])($h, $data);
+        return !isset($GLOBALS['broken']) && $taken === strlen($data);
+    }
     function curl_getinfo($h, ?int $o = null) { return 200; }
     function curl_errno($h): int { return 0; }
     function curl_close($h): void {}
@@ -128,6 +133,15 @@ $denied('POST', $file, $bearer, 'post');
 $denied('GET', $file, [], 'no token');
 $denied('GET', $file, $bearer + ['Cookie' => 'a=b'], 'cookie');
 ck(CatalogProxy::request(false, ['method' => 'GET'], 'https://scontent.fbsbx.com/a') === false, 'other fbsbx hosts are not opened by this adapter');
+// Stopping at the size limit is told apart from a network failure, only for a media file.
+$code = static function (string $url, array $h) use ($run): string { $r = $run('GET', $url, $h, ''); return $r instanceof WP_Error ? $r->code : 'response'; };
+$GLOBALS['offer'] = 16 * 1024 * 1024 + 1;
+ck($code($file, $bearer) === 'commerce_proxy_media_too_large', 'media over the cap');
+$GLOBALS['offer'] = 600000;
+ck($code($meta, $headers) === 'commerce_proxy_transport', 'other overflows keep their error');
+$GLOBALS['offer'] = 10; $GLOBALS['broken'] = true;
+ck($code($file, $bearer) === 'commerce_proxy_transport', 'a broken media transfer is a transport failure');
+unset($GLOBALS['offer'], $GLOBALS['broken']);
 $GLOBALS['settings'] = [];
 $denied('GET', $file, $bearer, 'WhatsApp not configured');
 echo json_encode(['status' => 'PASS']) . "\n";

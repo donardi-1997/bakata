@@ -586,6 +586,11 @@ final class CatalogProxy
             if (curl_exec($handle) === false) {
                 if ($responseOverflow) {
                     self::logTransportMetrics($url, $handle, strlen($responseBody), $maxResponseBody, true);
+                    // A file over the limit is told apart, so it is not asked for again.
+                    if (parse_url($url, PHP_URL_HOST) === self::MEDIA_HOST
+                        && (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE) === 200) {
+                        return new \WP_Error('commerce_proxy_media_too_large', 'Media file over the size limit.');
+                    }
                 }
                 return new \WP_Error('commerce_proxy_transport', 'Commercial TLS transport failed.');
             }

@@ -12,6 +12,9 @@ final readonly class HttpResponse
 /** Network failure or timeout: the remote outcome is unknown. */
 final class TransportException extends \RuntimeException {}
 
+/** A received file is bigger than the limit: asking again would not change that. */
+final class MediaTooLargeException extends \InvalidArgumentException {}
+
 interface HttpTransport
 {
     /** @param array<string,string> $headers */
@@ -27,6 +30,10 @@ final class WpHttpTransport implements HttpTransport
         $response = wp_remote_request($url, ['method' => $method, 'headers' => $headers, 'body' => $body,
             'timeout' => $timeout, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => $limit]);
         if (is_wp_error($response)) {
+            // The commerce proxy stops a media transfer at the limit: that is not a network failure.
+            if ($response->get_error_code() === 'commerce_proxy_media_too_large') {
+                throw new MediaTooLargeException('Media over the size limit.');
+            }
             throw new TransportException('HTTP transport failure: ' . $response->get_error_code());
         }
         return new HttpResponse((int) wp_remote_retrieve_response_code($response), (string) wp_remote_retrieve_body($response));
@@ -172,7 +179,10 @@ final class CloudApi implements MediaSource
             throw new \InvalidArgumentException('Refusing media URL or size.');
         }
         $response = $this->http->request('GET', $media['url'], ['Authorization' => $this->headers()['Authorization']], null, 30);
-        if ($response->status !== 200 || strlen($response->body) > $maxBytes) {
+        if ($response->status === 200 && strlen($response->body) > $maxBytes) {
+            throw new MediaTooLargeException('Media over the size limit.');
+        }
+        if ($response->status !== 200) {
             throw new MetaApiException('Media download failed', $response->status, 0, $response->status >= 500);
         }
         if ($media['sha256'] !== '' && !hash_equals($media['sha256'], hash('sha256', $response->body))) {

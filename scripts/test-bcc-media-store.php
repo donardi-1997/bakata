@@ -2,8 +2,8 @@
 // Incoming files are copied into a private store on receipt, within limits, and removed with the chat.
 declare(strict_types=1);
 $d=__DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/';
-foreach(['Contracts','DryRun','Config','Meta','Store','Policy','Outbox','Commerce','Automation','AgentProviders','Inbound','Worker','Inbox','Media'] as $f)require_once $d.$f.'.php';
-use Bakata\Core\WhatsApp\{CloudApi,Config,FakeTransport,FixedClock,HttpResponse,InboundProcessor,Inbox,MediaLibrary,MediaSource,MetaApiException,Migrator,PdoDb,Policy,Privacy,Schema,Store,TransportException,Worker,WpHttpTransport};
+preg_match_all('#src/WhatsApp/([A-Za-z]+)\.php#',(string)file_get_contents($d.'../../bakata-core.php'),$files);foreach($files[1] as $f)require_once $d.$f.'.php';
+use Bakata\Core\WhatsApp\{BudgetGuard,CircuitBreaker,Dispatcher,SimulatedSender,WorkflowEngine,WorkflowNotifier,WorkflowStore,CloudApi,Config,FakeTransport,FixedClock,HttpResponse,InboundProcessor,Inbox,MediaLibrary,MediaSource,MediaTooLargeException,MetaApiException,Migrator,PdoDb,Policy,Privacy,Schema,Store,TransportException,Worker,WpHttpTransport};
 
 function ok(bool $c,string $l):void{if(!$c){fwrite(STDERR,"BCC media store: $l\n");exit(1);}}
 $log=(string)tempnam(sys_get_temp_dir(),'bcc-log');ini_set('error_log',$log);register_shutdown_function(static fn()=>@unlink($log));
@@ -23,7 +23,9 @@ final class Source implements MediaSource
 }
 
 $roots=[];
-register_shutdown_function(static function()use(&$roots):void{foreach($roots as $root){foreach(glob($root.'/{,.}[!.]*',GLOB_BRACE)?:[] as $f)@unlink($f);@rmdir($root);@rmdir(dirname($root));}});
+/** Removes a test folder without ever following a link. */
+function wipe(string $path):void{if(is_link($path)||is_file($path)){@unlink($path);return;}if(!is_dir($path))return;foreach(scandir($path) as $n)if($n!=='.'&&$n!=='..')wipe($path.'/'.$n);@rmdir($path);}
+register_shutdown_function(static function()use(&$roots):void{foreach($roots as $root)wipe(dirname($root));});
 
 function env(array $settings=[],?\Closure $free=null,int $quota=MediaLibrary::QUOTA):array
 {
@@ -137,6 +139,46 @@ $e=env();receive($e,'image');$off=new Config([],static fn(string $n):?string=>$n
 $store=new Store($e['db'],$e['clock'],$off);(new Worker($store,$e['inbound'],null,$e['clock'],null,null,$e['library'],$source))->run();
 ok($source->lookups===0,'the kill switch stops downloads too');
 
+// Files never hold back what is already waiting: they come after the automations and the queued messages.
+final class Silent implements WorkflowNotifier{public function notify(int $userId,string $subject,string $body,int $conversationId=0):bool{return true;}}
+/** Two queued replies and two automations that are due, plus two files to copy. */
+$busy=static function():array{
+    $e=env(['monthly_budget_minor'=>100000]);$policy=new Policy($e['store'],$e['config'],$e['clock']);
+    $flows=new WorkflowStore($e['store']);
+    $graph=['version'=>1,'nodes'=>[['id'=>'a','type'=>'trigger.waiting','x'=>0,'y'=>0,'config'=>['minutes'=>5]],['id'=>'r','type'=>'action.reply','x'=>200,'y'=>0,'config'=>['text'=>'Ya te atendemos']]],'edges'=>[['from'=>'a','out'=>'main','to'=>'r']]];
+    $flow=$flows->save(null,'Espera',$graph,'wp:1',1);ok($flows->setActive($flow,true,'wp:1')===[],'the automation is active');
+    $ids=[receive($e,'image',user:'CO.one'),receive($e,'image',user:'CO.two')];$e['clock']->advance(360);
+    foreach(['CO.one','CO.two'] as $i=>$user)$e['store']->enqueue('intent:'.$i,(int)$e['store']->contact($user,null)['id'],'service','text',['messaging_product'=>'whatsapp','type'=>'text','text'=>['body'=>'hola']],'test');
+    $sender=new SimulatedSender();
+    $worker=static fn(MediaSource $source):Worker=>new Worker($e['store'],$e['inbound'],new Dispatcher($e['store'],$policy,$e['config'],$e['clock'],$sender,new CircuitBreaker($e['store'],$e['config'],$e['clock']),new BudgetGuard($e['store'],$e['config'])),
+        $e['clock'],new WorkflowEngine($e['store'],$policy,$e['config'],$e['clock'],new Silent()),null,$e['library'],$source);
+    return [$e,$ids,$sender,$worker];
+};
+/** A Meta that takes the given seconds on each lookup and then times out, noting how many messages had left when asked. */
+final class Slow implements MediaSource
+{
+    /** @var list<int> */
+    public array $seen=[];
+    public function __construct(private FixedClock $clock,private SimulatedSender $sender,private array $seconds){}
+    public function media(string $mediaId): array{$this->seen[]=count($this->sender->sent);$this->clock->advance($this->seconds[count($this->seen)-1]??0);throw new TransportException('timeout');}
+    public function download(array $media): string{throw new TransportException('timeout');}
+}
+foreach([[[20,30],1],[[5,50],2],[[10,50],2],[[11,50],1]] as [$seconds,$lookups]){
+    [$e,$ids,$sender,$worker]=$busy();$source=new Slow($e['clock'],$sender,$seconds);$start=$e['clock']->now();
+    $run=$worker($source)->run();$case=implode('+',$seconds);
+    ok(($run['outbox']['sent']??0)===4&&count($sender->sent)===4&&($run['workflows']['done']??0)===2,"slow files $case: both queued replies and both automations leave in the same pass: ".json_encode($run));
+    ok($source->seen===array_fill(0,$lookups,4),"slow files $case: files are asked for only afterwards, while enough of the pass is left: ".json_encode($source->seen));
+    ok($e['clock']->now()-$start<=Worker::BUDGET_SECONDS,"slow files $case: the pass stays inside its budget");
+}
+// A pass already spent on the inbox or the messages leaves the files, and their attempts, for the next one.
+[$e,$ids,$sender,$worker]=$busy();$source=new Slow($e['clock'],$sender,[]);
+final class Tardy implements \Bakata\Core\WhatsApp\Sender{public function __construct(private SimulatedSender $inner,private FixedClock $clock){}public function send(array $job,array $contact):\Bakata\Core\WhatsApp\SendResult{$this->clock->advance(3);return $this->inner->send($job,$contact);}}
+$policy=new Policy($e['store'],$e['config'],$e['clock']);
+(new Worker($e['store'],$e['inbound'],new Dispatcher($e['store'],$policy,$e['config'],$e['clock'],new Tardy($sender,$e['clock']),new CircuitBreaker($e['store'],$e['config'],$e['clock']),new BudgetGuard($e['store'],$e['config'])),
+    $e['clock'],new WorkflowEngine($e['store'],$policy,$e['config'],$e['clock'],new Silent()),null,$e['library'],$source))->run();
+ok(count($sender->sent)===4&&$source->seen===[]&&(int)$e['library']->get($ids[0])['attempts']===0,'after 12 s of sending no file is started');
+$worker($source)->run();ok($source->seen===[4,4],'the next pass takes them');
+
 // ---------------------------------------------------------------- retention and erasure
 
 $e=env();$old=receive($e,'image',user:'CO.old');pass($e,new Source('old'));
@@ -160,6 +202,56 @@ touch($e['root'].'/'.$kept,time()-7200);
 $left=files($e);sort($left);$want=['cccc',$kept];sort($want);
 ok($left===$want&&is_file($e['root'].'/.htaccess'),'stale orphans and half downloads are swept; fresh ones and the guard stay');
 
+// Files live 180 days at most, whatever the message retention says; a shorter retention still applies.
+$e=env(['retention_days'=>365]);$old=receive($e,'image',user:'CO.cap',text:'foto vieja');pass($e,new Source('old'));
+$e['clock']->advance(2*86400);$young=receive($e,'image',user:'CO.cap2');pass($e,new Source('young'));
+$e['clock']->advance(178*86400+1);
+ok($e['library']->response($old)===null&&state($e,$old)==='unavailable'&&$e['library']->response($young)!==null,'past 180 days a file is not shown or served, even before the daily task runs');
+(new Privacy($e['store'],$e['config'],$e['library']))->purge($e['clock']->now()-365*86400);
+ok($e['library']->get($old)===null&&count(files($e))===1&&file_get_contents($e['root'].'/'.files($e)[0])==='young'&&state($e,$young)==='stored','the daily task deletes it although messages are kept a year');
+ok($e['db']->one('SELECT body FROM '.$e['db']->table('messages').' WHERE id=?',[$old])['body']==='foto vieja','the message and its text stay');
+$e=env(['retention_days'=>30]);$id=receive($e,'image');pass($e,new Source());$e['clock']->advance(31*86400);
+(new Privacy($e['store'],$e['config'],$e['library']))->purge($e['clock']->now()-30*86400);
+ok($e['library']->get($id)===null&&files($e)===[],'a shorter retention removes the file sooner');
+
+// ---------------------------------------------------------------- nothing outside the store is read, written or removed
+
+if(DIRECTORY_SEPARATOR==='/'){
+    $outside=static function(array $e):string{$dir=dirname($e['root']).'/outside';mkdir($dir);file_put_contents($dir.'/secret','outside');touch($dir.'/secret',time()-7200);return $dir;};
+    $erase=static function(array $e,string $user):void{(new Privacy($e['store'],$e['config'],$e['library']))->eraseContact((int)$e['store']->contact($user,null)['id'],'test');};
+    $purge=static function(array $e):void{(new Privacy($e['store'],$e['config'],$e['library']))->purge($e['clock']->now()+1);};
+
+    // A stored file replaced by a link.
+    $e=env();$id=receive($e,'image',user:'CO.link');pass($e,new Source());$out=$outside($e);$path=$e['root'].'/'.$e['library']->get($id)['file'];
+    unlink($path);symlink($out.'/secret',$path);
+    ok($e['library']->response($id)===null,'a linked file is not served');
+    $erase($e,'CO.link');ok(file_get_contents($out.'/secret')==='outside'&&is_link($path),'nor deleted through');
+
+    // The store folder itself replaced by a link.
+    $e=env();$id=receive($e,'image',user:'CO.root');pass($e,new Source());$file=$e['library']->get($id)['file'];$out=$outside($e);
+    rename($e['root'],$out.'/moved');symlink($out.'/moved',$e['root']);file_put_contents($out.'/moved/orphan','x');touch($out.'/moved/orphan',time()-7200);
+    $snapshot=static function()use($out):array{$a=[];foreach(glob($out.'/moved/{,.}[!.]*',GLOB_BRACE) as $f)$a[basename($f)]=file_get_contents($f);return $a;};$before=$snapshot();
+    ok($e['library']->response($id)===null,'a linked store serves nothing');
+    $next=receive($e,'image',user:'CO.root2');pass($e,new Source('new'));
+    ok(state($e,$next)==='pending'&&$snapshot()===$before,'nor receives anything');
+    $erase($e,'CO.root');ok($snapshot()===$before,'erasure does not delete through it');
+    $purge($e);ok($snapshot()===$before&&isset($before[$file],$before['orphan']),'retention and the sweep do not either');
+
+    // A link where the half download would be written.
+    $e=env();$id=receive($e,'image');pass($e,null);$out=$outside($e);mkdir($e['root']);
+    $part=$e['root'].'/'.$e['library']->get($id)['file'].'.part';symlink($out.'/secret',$part);
+    pass($e,new Source('evil'));
+    ok(file_get_contents($out.'/secret')==='outside'&&state($e,$id)==='pending','a linked half file is not written through');
+
+    // A dangling link where the guard would be written.
+    $e=env();$id=receive($e,'image');$out=$outside($e);mkdir($e['root']);symlink($out.'/created',$e['root'].'/.htaccess');
+    pass($e,new Source());ok(!file_exists($out.'/created')&&state($e,$id)==='pending'&&files($e)===[],'no guard is written through a link, and without a real one nothing is stored');
+
+    // A linked folder inside the store.
+    $e=env();$id=receive($e,'image',user:'CO.sub');pass($e,new Source());$out=$outside($e);symlink($out,$e['root'].'/sub');
+    $purge($e);$erase($e,'CO.sub');ok(file_get_contents($out.'/secret')==='outside'&&is_link($e['root'].'/sub'),'a linked subfolder is left alone');
+}
+
 // ---------------------------------------------------------------- schema and Meta client
 
 ok(Schema::VERSION===3,'schema version 3');
@@ -173,12 +265,35 @@ $http=new FakeTransport();$http->push(new HttpResponse(200,'{"url":"u","mime_typ
 ok($http->requests[0]['url']==='https://graph.facebook.com/v24.0/99887766?phone_number_id=123456789','metadata is asked for the configured number');
 
 $GLOBALS['sent']=[];
-function wp_remote_request(string $url,array $args):array{$GLOBALS['sent'][]=$args;return [];}
-function is_wp_error(mixed $v):bool{return false;}
+final class RemoteError{public function __construct(private string $code){}public function get_error_code():string{return $this->code;}}
+$GLOBALS['remote']=null;
+function wp_remote_request(string $url,array $args):mixed{$GLOBALS['sent'][]=$args;return $GLOBALS['remote']??[];}
+function is_wp_error(mixed $v):bool{return $v instanceof RemoteError;}
 function wp_remote_retrieve_response_code(array $r):int{return 200;}
 function wp_remote_retrieve_body(array $r):string{return '';}
 (new WpHttpTransport())->request('GET','https://lookaside.fbsbx.com/x',[],null,30);
 (new WpHttpTransport())->request('GET','https://graph.facebook.com/x',[],null,15);
 ok($GLOBALS['sent'][0]['limit_response_size']===16*1024*1024+1&&$GLOBALS['sent'][1]['limit_response_size']===6*1024*1024,'only the media host may answer with a whole file');
+
+
+// A file over 16 MB whose size Meta did not declare is too large, not a failure to retry.
+$api=new Config(['phone_number_id'=>'123456789'],static fn(string $n):?string=>$n==='ACCESS_TOKEN'?'token':null);
+$meta=new HttpResponse(200,'{"url":"https://lookaside.fbsbx.com/x","mime_type":"video/mp4","sha256":""}');
+$fetch=static function(array $e,HttpResponse|\Throwable ...$answers)use($api):array{
+    $http=new FakeTransport();foreach($answers as $a)$http->push($a);$run=pass($e,null);unset($run);
+    (new Worker($e['store'],$e['inbound'],null,$e['clock'],null,null,$e['library'],new CloudApi($api,$http)))->run();return $http->requests;
+};
+$e=env();$id=receive($e,'video');$fetch($e,$meta,new HttpResponse(200,str_repeat('a',16*1024*1024+1)));
+ok(state($e,$id)==='too_large'&&files($e)===[],'undeclared and over 16 MB: the chat says it is too large');
+$e['clock']->advance(3600);ok($fetch($e,$meta)===[],'and it is not asked again');
+$e=env();$id=receive($e,'video');$fetch($e,$meta,new TransportException('HTTP transport failure: timeout'));
+ok(state($e,$id)==='pending','a network failure still retries');
+// The same through the commerce proxy, which stops the transfer at the limit and says so.
+$too=null;$GLOBALS['remote']=new RemoteError('commerce_proxy_media_too_large');
+try{(new WpHttpTransport())->request('GET','https://lookaside.fbsbx.com/x',[],null,30);}catch(\Throwable $x){$too=get_class($x);}
+ok($too===MediaTooLargeException::class,'the proxy refusal for size is not a network failure: '.$too);
+$GLOBALS['remote']=new RemoteError('commerce_proxy_transport');
+try{(new WpHttpTransport())->request('GET','https://lookaside.fbsbx.com/x',[],null,30);}catch(\Throwable $x){$too=get_class($x);}
+ok($too===TransportException::class,'any other proxy failure is');
 
 echo "BCC media store: OK\n";

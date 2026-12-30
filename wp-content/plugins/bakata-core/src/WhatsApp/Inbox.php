@@ -108,7 +108,7 @@ final class Inbox
         if($keys!==[])foreach($this->store->db->all('SELECT intent_key,status,error,next_attempt_at FROM '.$this->t('outbox').' WHERE intent_key IN ('.implode(',',array_fill(0,count($keys),'?')).')',$keys) as $row)$queued[$row['intent_key']]=$row;
         $files=MediaLibrary::fromWordPress($this->store);
         return array_map(static function(array $row) use($queued,$files):array{
-            if($row['media_status']==='stored'&&$files->missing((string)$row['media_file']))$row['media_status']='unavailable';
+            if($row['media_status']==='stored'&&$files->gone((string)$row['media_file'],(int)$row['created_at']))$row['media_status']='unavailable';
             $row['delivery']=null;
             if($row['direction']!=='out')return $row;
             $auto=$row['status']==='suggested'?($queued['reply:'.substr((string)$row['wamid'],10)]??null):null;

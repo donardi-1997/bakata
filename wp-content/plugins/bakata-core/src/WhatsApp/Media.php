@@ -16,6 +16,8 @@ final class MediaLibrary
     public const MAX_FILE = 16 * 1024 * 1024;
     public const QUOTA = 1024 * 1024 * 1024;
     public const FREE_FLOOR = 3 * 1024 * 1024 * 1024;
+    /** A stored file is never kept or shown longer than this, however long messages are kept. */
+    public const MAX_AGE = 180 * 86400;
     /** How long Meta keeps a received file. */
     private const DEADLINE = 7 * 86400;
     /** Wait after each failed attempt. They add up to less than 7 days, and a day offline uses about half. */
@@ -86,6 +88,8 @@ final class MediaLibrary
             // The chat was erased while the file was travelling.
             if ($kept === 0) { $this->remove([(string) $row['file']]); return null; }
             return 'stored';
+        } catch (MediaTooLargeException) {
+            return $this->settle($id, 'too_large'); // Meta had not declared the size
         } catch (\Throwable $e) {
             error_log('Bakata WhatsApp media: ' . get_class($e)); // never the address, the token or the content
             $this->settle($id, $attempt >= self::MAX_ATTEMPTS ? 'unavailable' : 'pending');
@@ -108,12 +112,15 @@ final class MediaLibrary
 
     private function prepare(): void
     {
-        $root = (string) $this->root;
+        $root = $this->root() ?? throw new \RuntimeException('The private media folder is a link.');
         if (!is_dir($root) && !mkdir($root, 0700, true) && !is_dir($root)) {
             throw new \RuntimeException('The private media folder could not be created.');
         }
         @chmod($root, 0700);
         $guard = $root . '/.htaccess';
+        if (is_link($guard)) {
+            throw new \RuntimeException('The private media folder could not be protected.');
+        }
         if (!is_file($guard)) {
             if (file_put_contents($guard, "Require all denied\n") === false) {
                 throw new \RuntimeException('The private media folder could not be protected.');
@@ -127,9 +134,15 @@ final class MediaLibrary
     {
         $path = $this->path($file) ?? throw new \RuntimeException('Invalid private file name.');
         $part = $path . '.part';
+        if (is_link($part)) { throw new \RuntimeException('The private file name is a link.'); }
+        if (is_file($part)) { @unlink($part); } // left by a pass that died
         $mask = umask(0077);
         try {
-            if (file_put_contents($part, $bytes) !== strlen($bytes)) { throw new \RuntimeException('The file could not be written.'); }
+            // 'x' creates the file or fails: it never writes into something that is already there.
+            $handle = fopen($part, 'xb');
+            $written = $handle === false ? false : fwrite($handle, $bytes);
+            if ($handle !== false) { fclose($handle); }
+            if ($written !== strlen($bytes)) { throw new \RuntimeException('The file could not be written.'); }
             @chmod($part, 0600);
             $sha = (string) hash_file('sha256', $part);
             if ($expected !== '' && !hash_equals($expected, $sha)) { throw new \RuntimeException('The file does not match its checksum.'); }
@@ -137,27 +150,38 @@ final class MediaLibrary
             return $sha;
         } finally {
             umask($mask);
-            if (is_file($part)) { @unlink($part); }
+            if (!is_link($part) && is_file($part)) { @unlink($part); }
         }
+    }
+
+    /** The folder, unless it is unknown or has been replaced by a link: then nothing is read, written or removed. */
+    private function root(): ?string
+    {
+        if ($this->root === null) { return null; }
+        clearstatcache();
+        return is_link(rtrim($this->root, '/\\')) ? null : $this->root;
     }
 
     private function path(string $file): ?string
     {
-        return $this->root !== null && preg_match('/\A[a-f0-9]{32}\z/', $file) === 1 ? $this->root . '/' . $file : null;
+        $root = $this->root();
+        return $root !== null && preg_match('/\A[a-f0-9]{32}\z/', $file) === 1 ? $root . '/' . $file : null;
     }
 
     /** True while the private copy is really there (a restored backup has the row but not the file). */
     public function has(string $file): bool
     {
         $path = $this->path($file);
-        return $path !== null && is_file($path);
+        return $path !== null && !is_link($path) && is_file($path);
     }
 
-    /** True only when the folder is known and the copy is not in it. */
-    public function missing(string $file): bool
+    /** True when the chat can no longer show the file: it is too old, or the folder is known and the copy is not in it. */
+    public function gone(string $file, int $receivedAt): bool
     {
-        return $this->root !== null && !$this->has($file);
+        return $receivedAt < $this->oldest() || ($this->root !== null && !$this->has($file));
     }
+
+    private function oldest(): int { return $this->store->clock->now() - self::MAX_AGE; }
 
     /**
      * The fixed content type a file is served with, whatever the sender claimed, and whether it may be shown in place.
@@ -185,7 +209,7 @@ final class MediaLibrary
     public function response(int $messageId, string $range = ''): ?array
     {
         $row = $this->store->db->one('SELECT f.file,f.mime,f.status,m.type FROM ' . $this->t('media_files') . ' f JOIN ' . $this->t('messages')
-            . ' m ON m.id=f.message_id WHERE f.message_id=?', [$messageId]);
+            . ' m ON m.id=f.message_id WHERE f.message_id=? AND m.created_at>=?', [$messageId, $this->oldest()]);
         if ($row === null || $row['status'] !== 'stored' || !$this->has((string) $row['file'])) { return null; }
         $path = (string) $this->path((string) $row['file']);
         $size = (int) filesize($path);
@@ -227,25 +251,27 @@ final class MediaLibrary
             $path = $this->path($file);
             if ($path === null) { continue; }
             foreach ([$path, $path . '.part'] as $one) {
-                if (is_file($one) && !@unlink($one)) { error_log('Bakata WhatsApp media: a private file could not be removed'); }
+                if (!is_link($one) && is_file($one) && !@unlink($one)) { error_log('Bakata WhatsApp media: a private file could not be removed'); }
             }
         }
     }
 
-    /** Forgets files whose message is gone, then removes anything in the folder that no row owns. */
+    /** Forgets files whose message is gone or older than MAX_AGE, then removes anything in the folder that no row owns. */
     public function sweep(): void
     {
         $table = $this->t('media_files');
         $gone = $this->store->db->transaction(function () use ($table): array {
-            $rows = $this->store->db->all('SELECT id,file FROM ' . $table . ' WHERE message_id NOT IN (SELECT id FROM ' . $this->t('messages') . ')');
+            $rows = $this->store->db->all('SELECT id,file FROM ' . $table . ' WHERE message_id NOT IN (SELECT id FROM '
+                . $this->t('messages') . ' WHERE created_at>=?)', [$this->oldest()]);
             foreach ($rows as $row) { $this->store->db->exec('DELETE FROM ' . $table . ' WHERE id=?', [(int) $row['id']]); }
             return array_map('strval', array_column($rows, 'file'));
         });
         $this->remove($gone);
-        if ($this->root === null || !is_dir($this->root)) { return; }
-        foreach (scandir($this->root) ?: [] as $name) {
-            $path = $this->root . '/' . $name;
-            if ($name === '.htaccess' || !is_file($path) || (int) filemtime($path) > time() - self::ORPHAN_AGE) { continue; }
+        $root = $this->root();
+        if ($root === null || !is_dir($root)) { return; }
+        foreach (scandir($root) ?: [] as $name) {
+            $path = $root . '/' . $name;
+            if ($name === '.htaccess' || is_link($path) || !is_file($path) || (int) filemtime($path) > time() - self::ORPHAN_AGE) { continue; }
             if (str_ends_with($name, '.part') || $this->store->db->one('SELECT id FROM ' . $table . ' WHERE file=?', [$name]) === null) { @unlink($path); }
         }
     }

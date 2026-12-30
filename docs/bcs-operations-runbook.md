@@ -181,11 +181,19 @@ tienen un chat.
   entrega durante 7 días). La copia queda en `wp-content/bakata-private-media/` (carpetas 0700,
   archivos 0600, nombres al azar, `.htaccess` que niega todo), nunca en `uploads/`. Sin
   `BAKATA_BCC_ACCESS_TOKEN` no se descarga nada.
+- Si la carpeta o un archivo se reemplaza por un enlace simbólico, el plugin no lee, escribe ni
+  borra a través de él: el chat dice que el archivo no está disponible y lo que quede al otro lado
+  se revisa a mano.
+- Las descargas van al final de cada pase del worker y solo empiezan en sus primeros 10 s, para
+  no atrasar envíos ni automatizaciones. Con envíos largos (una campaña) los archivos esperan;
+  si eso dura varios días, se acerca el plazo de 7 de Meta.
 - Se ven en Chats; el endpoint `admin-post.php?action=bakata_bcc_media` pide `manage_woocommerce`
   y nonce, y solo recibe el número local del mensaje.
 - Límites: 16 MB por archivo, 1 GiB en total y siempre 3 GiB libres en el disco. El chat dice si
   un archivo pesa demasiado, no hubo espacio o ya no está disponible. Los reintentos se reparten
   en los 7 días; el interruptor de emergencia también detiene las descargas.
+- Ningún archivo dura más de 180 días, aunque `retention_days` sea mayor (el texto sí se conserva);
+  una retención menor también aplica a los archivos.
 - Se borran con el chat: la retención (`retention_days`) y el borrado de un cliente eliminan la
   fila (`media_files`) y el archivo; la tarea diaria retira los archivos huérfanos.
 - No van en los respaldos (ver `docs/production.md`): después de restaurar, los chats dicen
