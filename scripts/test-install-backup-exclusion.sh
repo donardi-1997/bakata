@@ -11,6 +11,7 @@ target=$BAKATA_BACKUP_SCRIPT
 reset(){ rm -f "$target" "$target.pre-media" "$target.tmp"; command cp "$state/old" "$target"; chmod 755 "$target"; : > "$state/docker"; }
 docker(){ echo "$*" >> "$state/docker"; [ "${FAIL_TAR:-0}" != 1 ]; }
 sudo(){ "$@"; }
+systemctl(){ [ "$*" = 'show --property=LoadState,ActiveState bakata-prod-backup.service' ] || return 2; printf 'LoadState=loaded\nActiveState=%s\n' "${BACKUP_STATE:-inactive}"; }
 cp(){ if [ "${FAIL_COPY:-0}" = 1 ]; then return 47; fi; command cp "$@"; }
 mv(){
   command mv "$@" || return
@@ -59,8 +60,24 @@ reset
 if [ -n "${simulated:-}" ]; then
   flock(){ return 1; }; has "$(backupexclude apply)" "ya hay otra ejecucion"; echo "ok second run refused (lock simulated)"
 else
-  exec 8>/tmp/backupexclude.lock; flock -n 8 || fail 'cannot take the lock'
-  has "$(backupexclude apply 8>&-)" "ya hay otra ejecucion"; exec 8>&-; echo "ok second run refused (real lock)"
+  exec 8>"$target.lock"; flock -n 8 || fail 'cannot take the lock'
+  out=$(backupexclude apply 8>&- 2>"$state/stderr") && fail 'rehearsal lock was ignored'
+  has "$out" "ya hay otra ejecucion"; [ ! -s "$state/stderr" ] || fail 'unexpected lock stderr'; exec 8>&-; echo "ok second run refused (real lock)"
 fi
 unchanged "locked run"
+if [ -n "${simulated:-}" ]; then flock(){ :; }; fi
+reset
+out=$(BACKUP_STATE=activating backupexclude apply 2>"$state/stderr") && fail 'old run declared safe after replacement'
+has "$out" 'NO LISTO'; [ ! -s "$state/stderr" ] || fail 'unexpected drain stderr'
+cmp -s "$target" infra/prod4gb/bakata-prod-backup && cmp -s "$target.pre-media" "$state/old" || fail 'drain changed the installed script or rollback copy'
+for action in check apply; do
+  out=$(BACKUP_STATE=activating backupexclude "$action" 2>"$state/stderr") && fail "$action accepted a running service"
+  has "$out" 'NO LISTO'; [ ! -s "$state/stderr" ] || fail 'unexpected drain stderr'
+  cmp -s "$target" infra/prod4gb/bakata-prod-backup && cmp -s "$target.pre-media" "$state/old" || fail "$action changed files"
+done
+systemctl(){ return 2; }
+out=$(backupexclude check 2>"$state/stderr") && fail 'missing service status declared safe'
+has "$out" 'NO LISTO'; [ ! -s "$state/stderr" ] && cmp -s "$target" infra/prod4gb/bakata-prod-backup && cmp -s "$target.pre-media" "$state/old" || fail 'missing status changed files or stderr'
+systemctl(){ printf 'LoadState=loaded\nActiveState=inactive\n'; }
+has "$(backupexclude check)" 'YA excluye'; echo 'ok no readiness until old backup drains'
 echo ALL-OK

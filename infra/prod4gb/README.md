@@ -135,8 +135,12 @@ release that stores media, the owner runs both steps as root, in this order:
 copy each file to the host, verify its sha256, then
 `bash -c '. <file>; mediaproxy check'` (`commerce-proxy-add-media.sh`, needs the
 Meta step) and `bash -c '. <file>; backupexclude check'`
-(`install-backup-exclusion.sh`); run `apply` after a good `check`, and `rollback`
-to go back. Rolling back the backup step makes the daily backup copy the media again.
+(`install-backup-exclusion.sh`); run `apply` after a good `check`. Do not invoke
+`bakata-prod-backup` by hand during rollout; use its systemd service. A replacement
+may be installed while the old backup finishes. If apply or check says `NO LISTO`,
+do not release: wait for `bakata-prod-backup.service` to become inactive and repeat
+`backupexclude check`. Release only after it reports `YA excluye` with exit 0.
+Rolling back the backup step makes the daily backup copy the media again.
 
 Rehearsals: `scripts/test-commerce-proxy-add-media.sh` and
 `scripts/test-install-backup-exclusion.sh`.

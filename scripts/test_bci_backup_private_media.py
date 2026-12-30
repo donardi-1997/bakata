@@ -1,8 +1,9 @@
 """Both backup producers must leave the private WhatsApp media out (S2).
 
-Runs the real archive commands, so it needs POSIX and GNU tar.
+Runs the real archive commands on POSIX with GNU tar and bsdtar when installed.
 """
 import importlib.util
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -33,7 +34,7 @@ def gnu_tar():
                                        text=True).stdout
 
 
-@unittest.skipUnless(gnu_tar(), "needs POSIX and GNU tar")
+@unittest.skipUnless(sys.platform != "win32", "needs POSIX")
 class PrivateMediaStaysOutOfBackups(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -57,15 +58,28 @@ class PrivateMediaStaysOutOfBackups(unittest.TestCase):
             for name in KEPT:
                 self.assertEqual(archive.extractfile("./" + name).read().decode(), name)
 
-    def test_release_recovery_point(self):
+    def release_recovery_point(self, tar):
+        tools = self.base / "bin"
+        tools.mkdir()
+        (tools / "tar").symlink_to(Path(tar).resolve())
         spec = importlib.util.spec_from_file_location(
             "backup_private_media", ROOT / "scripts/bakata_prod_backup.py")
         module = importlib.util.module_from_spec(spec)
         with mock.patch.dict(sys.modules):
             spec.loader.exec_module(module)
-        module.archive_wordpress(self.target, self.volume)
+        with mock.patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"]):
+            module.archive_wordpress(self.target, self.volume)
         self.assert_archive()
 
+    @unittest.skipUnless(gnu_tar(), "needs GNU tar")
+    def test_release_gnu_tar(self):
+        self.release_recovery_point(shutil.which("tar"))
+
+    @unittest.skipUnless(shutil.which("bsdtar"), "needs bsdtar")
+    def test_release_bsdtar(self):
+        self.release_recovery_point(shutil.which("bsdtar"))
+
+    @unittest.skipUnless(gnu_tar(), "needs GNU tar as used in the WordPress image")
     def test_daily_host_backup(self):
         text = (ROOT / "infra/prod4gb/bakata-prod-backup").read_text(encoding="utf-8")
         lines = [line for line in text.splitlines()

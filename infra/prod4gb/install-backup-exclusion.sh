@@ -15,18 +15,28 @@ restore(){
   sudo cp -p "$previous" "$target.tmp" && sudo mv -f "$target.tmp" "$target" || die "no se pudo restaurar el script anterior. Avisa ya."
   [ "$(sum_of "$target")" = "$old" ] || die "no se pudo confirmar el script anterior. Avisa ya."
 }
-exec 9>/tmp/backupexclude.lock; flock -n 9 || die "ya hay otra ejecucion."
+drained(){
+  local status
+  local not_ready='NO LISTO: respaldo diario en curso o estado no confirmado. No despliegues archivos privados; repite backupexclude check.'
+  status=$(sudo systemctl show --property=LoadState,ActiveState bakata-prod-backup.service 2>/dev/null) || die "$not_ready"
+  status=$'\n'$status$'\n'
+  [[ $status == *$'\nLoadState=loaded\n'* && $status == *$'\nActiveState=inactive\n'* ]] || die "$not_ready"
+}
+lock=/run/bakata-backupexclude.lock
+if [ "$target" != /usr/local/sbin/bakata-prod-backup ]; then lock=$target.lock; fi
+sudo touch "$lock" && sudo chmod 644 "$lock" || die "no se pudo preparar el bloqueo. No se cambio nada."
+exec 9<"$lock"; flock -n 9 || die "ya hay otra ejecucion."
 action=${1:-}
 case $action in check|apply|rollback) ;; *) die "usa: backupexclude check, apply o rollback." ;; esac
 sudo test -f "$target" || die "no encuentro el script de respaldo instalado. No se cambio nada."
 current=$(sum_of "$target")
 case $action in
 check)
-  if [ "$current" = "$new" ]; then echo "ESTADO: el respaldo diario YA excluye los archivos privados."
+  if [ "$current" = "$new" ]; then drained; echo "ESTADO: el respaldo diario YA excluye los archivos privados."
   elif [ "$current" = "$old" ]; then echo "ESTADO: listo para aplicar (el respaldo diario todavia los copia)."
   else die "el script de respaldo instalado no es el esperado. No se cambio nada."; fi ;;
 apply)
-  if [ "$current" = "$new" ]; then echo "ESTADO: el respaldo diario ya excluia los archivos privados."; exit 0; fi
+  if [ "$current" = "$new" ]; then drained; echo "ESTADO: el respaldo diario ya excluia los archivos privados."; exit 0; fi
   [ "$current" = "$old" ] || die "el script de respaldo instalado no es el esperado. No se cambio nada."
   # The tar inside the WordPress container must accept the options before anything changes.
   sudo docker exec bakata-cutover-wp tar czf - --anchored "$exclude" -C /var/www/html ./wp-includes/version.php >/dev/null || die "el tar de WordPress no acepto la exclusion. No se cambio nada."
@@ -44,6 +54,8 @@ apply)
   sudo mv -f "$target.tmp" "$target"
   [ "$(sum_of "$target")" = "$new" ] || exit 1
   trap 'rm -rf "$work"' EXIT
+  # After replacement, future starts open the new script. Do not certify an old run.
+  drained
   echo "ESTADO: el respaldo diario ya no copia los archivos privados. Para volver atras: backupexclude rollback" ;;
 rollback)
   if [ "$current" = "$old" ]; then echo "ESTADO: el script anterior ya esta instalado. No se cambio nada."; exit 0; fi
