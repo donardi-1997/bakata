@@ -19,18 +19,27 @@ case "$1" in
   daemon-reload) [ "${FAIL:-}" = reload ] && exit 1; exit 0 ;;
   enable) [ "${FAIL:-}" = enable ] && exit 1; touch $SD/enabled $SD/active; exit 0 ;;
   disable) [ "${FAIL:-}" = disable ] && exit 1; rm -f $SD/enabled $SD/active; exit 0 ;;
-  stop) exit 0 ;;
-  start) [ "${FAIL:-}" = slow ] && sleep 4
+  stop) [[ "$2" == *.timer ]] && rm -f $SD/active; exit 0 ;;
+  start) [[ "$2" == *.timer ]] && { rm -f $SD/timer-failed; touch $SD/active; exit 0; }
+         [ "${FAIL:-}" = slow ] && sleep 4
          [ "${FAIL:-}" = timerdown ] && rm -f $SD/active   # the service succeeds but the timer is no longer active
          if [ "${FAIL:-}" = run ]; then echo failed > $SD/result; exit 1; fi
          if [ "${FAIL:-}" = result ]; then echo failed > $SD/result; exit 0; fi # start returned 0 but the run did not end in success
          echo success > $SD/result; exit 0 ;;
-  show) cat $SD/result 2>/dev/null || echo none; exit 0 ;;
+  show) if [ "$3" = LoadState ]; then
+          [ -e /rehearsal/.blind ] && exit 1
+          if [ -e /rehearsal/units/${@: -1} ]; then echo loaded; else echo not-found; fi
+        else cat $SD/result 2>/dev/null || echo none; fi
+        exit 0 ;;
   is-active) [ -e /rehearsal/.blind ] && exit 1   # systemd does not answer: no output at all
              [[ "$2" == *.service ]] && { [ "${FAIL:-}" = svcactive ] && { echo active; exit 0; }; echo inactive; exit 3; }
-             [ -e $SD/active ] && { echo active; exit 0; }; echo inactive; exit 3 ;;
+             [ -z "${TIMER_TRANSITION:-}" ] || { echo "$TIMER_TRANSITION"; exit 3; }
+             [ -e $SD/active ] && { echo active; exit 0; }
+             [ -e $SD/timer-failed ] && { echo failed; exit 3; }; echo inactive; exit 3 ;;
   is-enabled) [ -e /rehearsal/.blind ] && exit 1
-              [ -e $SD/enabled ] && { echo enabled; exit 0; }; echo disabled; exit 1 ;;
+              [ -e $SD/enabled ] && { echo enabled; exit 0; }
+              if [ ! -e /rehearsal/units/$2 ]; then echo 'unit file does not exist' >&2; exit 1; fi
+              echo disabled; exit 1 ;;
 esac
 exit 0
 SH
@@ -104,6 +113,25 @@ fresh; export FAIL=nowp; run --apply; unset FAIL
 t '[ $RC = 2 ] && pristine && grep -q "not running" $OUT && ! grep -q "^start" $SD/calls.log 2>/dev/null' "without a running WordPress container nothing is installed or started"
 fresh; cp /work/bakata-bcc-media.service $U/$SVC; export FAIL=login; run --apply; unset FAIL
 t '[ $RC = 1 ] && cmp -s $U/$SVC /work/bakata-bcc-media.service && [ ! -e $U/$TMR ] && [ ! -e $SD/active ] && ! staged' "a failed retry keeps the unit that was already there and removes only what it installed"
+fresh; run --apply; rm -f $SD/active; before=$(sha256sum $U/$SVC $U/$TMR)
+export FAIL=login; run --apply; unset FAIL
+t '[ $RC = 1 ] && [ "$(<"$OUT")" = $'"'"'undoing what this run installed\nlogin answered 500'"'"' ] && [ -e $SD/enabled ] && [ ! -e $SD/active ] && [ "$(sha256sum $U/$SVC $U/$TMR)" = "$before" ] && ! staged && wpcron_intact' "a failed retry preserves the enabled but inactive timer"
+for transition in activating deactivating; do
+  fresh; run --apply; before=$(sha256sum $U/$SVC $U/$TMR); mark=$(wc -l < $SD/calls.log)
+  TIMER_TRANSITION=$transition bash $R/pkg/install-bcc-media-timer.sh --apply >$R/stdout 2>$R/stderr; RC=$?
+  t '[ "$RC" = 2 ] && [ ! -s "$R/stdout" ] && cmp -s "$R/stderr" <(printf "%s\n" "cannot verify an inactive timer before retry; nothing changed") && ! tail -n +$((mark+1)) "$SD/calls.log" | grep -Eq "^(enable|disable|start|stop|daemon-reload)" && [ -e "$SD/enabled" ] && [ -e "$SD/active" ] && [ "$(sha256sum $U/$SVC $U/$TMR)" = "$before" ] && ! staged && wpcron_intact' "apply rejects $transition without changing its diagnostic or units"
+done
+for failure in recovered login; do
+  fresh; run --apply; rm -f $SD/active; touch $SD/timer-failed
+  before=$(sha256sum $U/$SVC $U/$TMR); mark=$(wc -l < $SD/calls.log)
+  export FAIL=$failure; run --apply; unset FAIL
+  if [ "$failure" = recovered ]; then
+    t '[ "$RC" = 0 ] && [ "$(<"$OUT")" = "applied: the media timer runs every minute and the first run succeeded (a release without bin/bcc-media.php only no-ops)" ] && [ -e $SD/active ]' "apply recovers an enabled failed timer"
+  else
+    t '[ "$RC" = 1 ] && [ "$(<"$OUT")" = $'"'"'undoing what this run installed\nlogin answered 500'"'"' ] && [ ! -e $SD/active ]' "apply stops the recovered timer if the login check fails"
+  fi
+  t '[ -e $SD/enabled ] && [ ! -e $SD/timer-failed ] && [ "$(sha256sum $U/$SVC $U/$TMR)" = "$before" ] && tail -n +$((mark+1)) $SD/calls.log | grep -qx "start $TMR" && ! tail -n +$((mark+1)) $SD/calls.log | grep -Eq "^(enable|disable) " && ! staged && wpcron_intact' "retry from failed preserves enablement, pinned units and WP-Cron ($failure)"
+done
 fresh; run --apply; export FAIL=disable; run --rollback; unset FAIL
 t '[ $RC = 1 ] && grep -q "still" $OUT && [ -e $U/$TMR ] && [ -e $U/$SVC ]' "rollback does not claim success, and keeps the units, when systemd could not stop the timer"
 fresh; run --apply; touch $R/.blind; run --rollback; rm -f $R/.blind
@@ -130,7 +158,8 @@ t '! grep -q "^.*bakata-bcc-media\.\(service\|timer\)" $SD/calls.log' "the rehea
 fresh; run --apply; run --rollback
 t '[ $RC = 0 ] && pristine && wpcron_intact && grep -q "^disable --now $TMR$" $SD/calls.log && grep -q "^stop $SVC$" $SD/calls.log' "rollback stops, then removes, only the media units and leaves bakata-wp-cron untouched"
 t 'grep -q "launcher only" $OUT' "rollback message says it removes the launcher only, not that the queue was drained"
-fresh; run --rollback; t '[ $RC = 0 ] && pristine && wpcron_intact' "rollback when nothing is installed succeeds and still leaves bakata-wp-cron alone"
+run --rollback
+t '[ $RC = 0 ] && pristine && wpcron_intact && [ "$(<"$OUT")" = $'"'"'undoing what this run installed\nremoved: the media timer and service are removed (the launcher only; queued attachments stay queued)'"'"' ]' "repeating rollback succeeds with no timer installed"
 fresh; run --apply; echo "# edited" >> $U/$TMR; run --rollback
 t '[ $RC = 2 ] && [ -e $U/$SVC ]' "rollback refuses to remove units that were edited by hand"
 fresh; HOST=other run --check; t '[ $RC = 2 ] && grep -q "wrong host" $OUT' "wrong host is refused"

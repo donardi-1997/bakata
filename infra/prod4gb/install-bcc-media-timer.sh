@@ -7,7 +7,7 @@
 #   --check     read-only: pins, lint, what is installed, whether the timer is active
 #   --apply     installs the units, reloads systemd, enables the timer, runs the service ONCE and requires
 #               Result=success, then confirms the timer is active and the site still answers 200.
-#               Any failure removes only what this run installed.
+#               Any failure removes only what this run installed and preserves existing boot enablement.
 #   --rollback  stops and removes only the media timer and service, and only if they are the pinned versions.
 #               bakata-wp-cron and every other unit are never touched.
 #
@@ -64,28 +64,37 @@ unit_state() { # $1 name  $2 pin
 }
 APPLYING=0
 # What THIS run put in place, so a failed run removes only that (rollback removes both).
-RM_SVC=1; RM_TMR=1; DISABLE_TMR=1
+RM_SVC=1; RM_TMR=1; DISABLE_TMR=1; KEEP_ENABLED=0
 cleanup() { rm -f -- "$UNITS/.$SVC.tmp" "$UNITS/.$TMR.tmp"; }
 acquire_lock() { exec 9>>"$LOCK" || { echo "cannot open lock" >&2; exit 6; }; flock -n -x 9 || { echo "another operation holds the lock; aborting" >&2; exit 6; }; }
 get() { curl -sS --max-time 30 -w '\n%{http_code}' --resolve bakata.store:443:127.0.0.1 "https://bakata.store$1" 2>/dev/null || printf '\n000'; }
 timer_on() { [ "$(systemctl is-enabled "$TMR" 2>/dev/null || true)" = enabled ] && [ "$(systemctl is-active "$TMR" 2>/dev/null || true)" = active ]; }
 lint() { systemd-analyze verify "$HERE/$PKG_SVC" "$HERE/$PKG_TMR" >/dev/null 2>&1; }
 
-# Stopped only when systemd POSITIVELY says so: a silent or failing systemctl proves nothing.
-timer_gone() {
+# Stopped only when systemd positively says so. A silent is-enabled is not proof of absence.
+launcher_stopped() {
   local e a v
   e=$(systemctl is-enabled "$TMR" 2>/dev/null || true); a=$(systemctl is-active "$TMR" 2>/dev/null || true)
   v=$(systemctl is-active "$SVC" 2>/dev/null || true)
-  [ "$e" = disabled ] && { [ "$a" = inactive ] || [ "$a" = failed ]; } && { [ "$v" = inactive ] || [ "$v" = failed ]; }
+  { [ "$v" = inactive ] || [ "$v" = failed ]; } || return 1
+  if [ "$KEEP_ENABLED" = 1 ]; then
+    [ "$e" = enabled ] && [ "$a" = inactive ]; return
+  fi
+  { [ "$a" = inactive ] || [ "$a" = failed ]; } || return 1
+  [ "$e" = disabled ] || {
+    { [ -z "$e" ] || [ "$e" = not-found ]; } && [ ! -e "$UNITS/$TMR" ] && [ ! -L "$UNITS/$TMR" ] &&
+      [ "$(systemctl show -p LoadState --value "$TMR" 2>/dev/null)" = not-found ]
+  }
 }
 # Removes what this run installed. Returns 1, leaving the units in place so it can be retried, if systemd would not
 # stop the timer: deleting the files of a timer that is still loaded would only hide it.
 undo() {
   echo "undoing what this run installed" >&2
   if [ "$DISABLE_TMR" = 1 ]; then
-    systemctl disable --now "$TMR" >/dev/null 2>&1 || true
+    if [ "$KEEP_ENABLED" = 1 ]; then systemctl stop "$TMR" >/dev/null 2>&1 || true
+    else systemctl disable --now "$TMR" >/dev/null 2>&1 || true; fi
     systemctl stop "$SVC" >/dev/null 2>&1 || true
-    timer_gone || { echo "the timer or the service is still enabled or active (or systemd did not answer); the units were left in place, run --rollback again" >&2; return 1; }
+    launcher_stopped || { echo "timer or service still active, enablement not restored, or systemd did not answer; units left in place" >&2; return 1; }
   fi
   # Called inside `||` lists, where errexit is off: every step is checked by hand.
   if [ "$RM_SVC" = 1 ]; then rm -f -- "$UNITS/$SVC" || { echo "could not remove $SVC" >&2; return 1; }; fi
@@ -132,6 +141,18 @@ fi
 if [ "$S1$S2" = samesame ] && timer_on; then echo "already applied; nothing to do"; exit 0; fi
 lint || { echo "the units failed systemd-analyze verify; nothing changed" >&2; exit 5; }
 
+# A retry can start an enabled timer that is inactive or failed, but does not own its enablement.
+if [ "$S2" = same ]; then
+  case "$(systemctl is-enabled "$TMR" 2>/dev/null || true)" in
+    enabled)
+      case "$(systemctl is-active "$TMR" 2>/dev/null || true)" in
+        inactive|failed) KEEP_ENABLED=1 ;;
+        *) echo "cannot verify an inactive timer before retry; nothing changed" >&2; exit 2 ;;
+      esac ;;
+    disabled) ;;
+    *) echo "cannot verify existing timer enablement; nothing changed" >&2; exit 2 ;;
+  esac
+fi
 RM_SVC=0; RM_TMR=0; DISABLE_TMR=0
 APPLYING=1
 # The flag goes up BEFORE publishing: a signal between the rename and a later assignment would leave the unit behind.
@@ -139,7 +160,8 @@ if [ "$S1" = missing ]; then RM_SVC=1; publish "$SVC" "$PKG_SVC" || fail "could 
 if [ "$S2" = missing ]; then RM_TMR=1; publish "$TMR" "$PKG_TMR" || fail "could not install the timer unit"; fi
 DISABLE_TMR=1
 systemctl daemon-reload || fail "daemon-reload failed"
-systemctl enable --now "$TMR" || fail "enabling the timer failed"
+if [ "$KEEP_ENABLED" = 1 ]; then systemctl start "$TMR" || fail "starting the already enabled timer failed"
+else systemctl enable --now "$TMR" || fail "enabling the timer failed"; fi
 # One run now. On a release without the media CLI this is a successful no-op, not a processing guarantee.
 systemctl start "$SVC" || fail "the first run of the service failed"
 [ "$(systemctl show -p Result --value "$SVC")" = success ] || fail "the service did not end in success"
