@@ -28,7 +28,7 @@ cleanup() { rm -rf "$ST"; }
 trap cleanup EXIT
 
 docker exec bakata-cutover-db sh -c 'if command -v mariadb-dump >/dev/null; then mariadb-dump -uroot -p"$MARIADB_ROOT_PASSWORD" --single-transaction --quick --routines --triggers --events --default-character-set=utf8mb4 bakata; else mysqldump -uroot -p"$MARIADB_ROOT_PASSWORD" --single-transaction --quick --routines --triggers --events --default-character-set=utf8mb4 bakata; fi' 2>/dev/null | gzip -9 > "$ST/database.sql.gz"
-docker exec bakata-cutover-wp tar czf - -C /var/www/html . > "$ST/wordpress.tar.gz"
+docker exec bakata-cutover-wp tar czf - --anchored --exclude=./wp-content/bakata-private-media -C /var/www/html . > "$ST/wordpress.tar.gz"
 ( cd "$ST" && sha256sum database.sql.gz wordpress.tar.gz > SHA256SUMS )
 
 gzip -t "$ST/database.sql.gz"
