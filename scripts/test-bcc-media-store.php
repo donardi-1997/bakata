@@ -36,8 +36,8 @@ function env(array $settings=[],?\Closure $free=null,int $quota=MediaLibrary::QU
     $library=new MediaLibrary($store,$root,$free??static fn():float=>1e12,$quota);
     return ['db'=>$db,'clock'=>$clock,'config'=>$config,'store'=>$store,'root'=>$root,'library'=>$library,'inbound'=>new InboundProcessor($store,$config,$policy)];
 }
-/** One pass of the worker, as cron runs it. */
-function pass(array $e,?Source $source):array{return (new Worker($e['store'],$e['inbound'],null,$e['clock'],null,null,$e['library'],$source))->run();}
+/** One pass of the media command, as the timer runs it. */
+function pass(array $e,?MediaSource $source):array{return $e['library']->run($source);}
 /** A customer sends something; returns the local message id once the inbox is processed. */
 function receive(array $e,string $type,?array $media=['id'=>'123456','mime_type'=>'image/jpeg'],string $user='CO.files',string $text=''):int
 {
@@ -111,7 +111,7 @@ ok(state($e,$id)==='pending'&&files($e)===[],'bytes that do not match the checks
 
 $e=env();$source=new Source();$source->fail=new TransportException('down');
 $id=receive($e,'image');$run=pass($e,$source);
-ok(state($e,$id)==='pending'&&$run['inbox_failed']===0&&$run['errors']===[],'a network failure waits');
+ok(state($e,$id)==='pending'&&$run['errors']===[],'a network failure waits');
 ok($e['db']->one('SELECT status FROM '.$e['db']->table('inbox'))['status']==='done','the inbox job is never replayed because of a file');
 pass($e,$source);ok($source->lookups===1,'not retried at once');
 for($hour=0;$hour<30;$hour++){$e['clock']->advance(3600);pass($e,$source);}
@@ -122,6 +122,32 @@ $e=env();$source=new Source();$source->fail=new MetaApiException('gone',404,100,
 $id=receive($e,'image');
 for($i=0;$i<24*9;$i++){$before=$source->lookups;pass($e,$source);if($source->lookups>$before)$last=$e['clock']->now()-$start;$e['clock']->advance(3600);}
 ok(state($e,$id)==='unavailable'&&$source->lookups===10&&$last>5*86400&&$last<7*86400,'retries are spread over Meta\'s 7 days and then it gives up: '.$source->lookups.' '.$last);
+
+// Meta comes back on day 6 while every pass is an hour late: ten lookups, one download, never two attempts in one pass.
+$e=env();$source=new Source();$source->fail=new TransportException('down');$start=$e['clock']->now();$id=receive($e,'image');$times=[];
+for($i=0;$i<24*7&&state($e,$id)==='pending';$i++){
+    if($e['clock']->now()-$start>=6*86400)$source->fail=null;
+    $before=$source->lookups;pass($e,$source);if($source->lookups>$before)$times[]=$e['clock']->now()-$start;if($source->lookups>$before+1)ok(false,'a burst');
+    $e['clock']->advance(3600);
+}
+ok(state($e,$id)==='stored'&&$source->lookups===10&&$source->downloads===1&&count($times)===10&&count(files($e))===1,'recovery on day 6 stores one copy with ten lookups: '.state($e,$id).' '.json_encode($times));
+ok($times[9]>=6*86400&&$times[9]<7*86400&&min(array_map(static fn(int $a,int $b):int=>$b-$a,array_slice($times,0,9),array_slice($times,1)))>=3600,'the last lookup is after day 6, before day 7, and no pass asks twice: '.json_encode($times));
+// The schedule on time is unchanged, and a late attempt is never sooner than 60 s.
+$e=env();$source=new Source();$source->fail=new TransportException('down');$id=receive($e,'image');pass($e,$source);
+$next=static fn(array $e,int $id):int=>(int)$e["library"]->get($id)["next_attempt_at"]-$e["clock"]->now();
+ok($next($e,$id)===300,'the first wait is 5 minutes');$e['clock']->advance(300);pass($e,$source);ok($next($e,$id)===1800,'and then 30 minutes');
+// A pass that runs exactly when due keeps the complete original schedule, up to the tenth and last lookup.
+$e=env();$source=new Source();$source->fail=new TransportException('down');$id=receive($e,'image');
+foreach([300,1800,7200,21600,43200,86400,86400,172800,172800] as $attempt=>$wait){
+    pass($e,$source);
+    ok((int)$e['library']->get($id)['attempts']===$attempt+1&&$next($e,$id)===$wait,'on-time lookup '.($attempt+1).' keeps its '.$wait.' s wait');
+    $e['clock']->advance($wait);
+}
+pass($e,$source);
+ok(state($e,$id)==='unavailable'&&$source->lookups===10,'the tenth on-time lookup gives up on the provider failure: '.state($e,$id));
+$e=env();$source=new Source();$source->fail=new TransportException('down');$id=receive($e,'image');
+$e['db']->update('media_files',['attempts'=>8,'created_at'=>$e['clock']->now()-7*86400+100],['id'=>(int)$e['library']->get($id)['id']]);pass($e,$source);
+ok((int)$e['library']->get($id)['attempts']===9&&$next($e,$id)===60,'a pass too late for the schedule still waits 60 s, not 0: '.$next($e,$id));
 
 $e=env();$source=new Source();$id=receive($e,'image');$e['clock']->advance(7*86400+1);pass($e,$source);
 ok(state($e,$id)==='unavailable'&&$source->lookups===0,'after 7 days Meta no longer has it');
@@ -136,10 +162,24 @@ ok($source->downloads===1&&state($e,$a)==='stored'&&state($e,$b)==='pending','a 
 pass($e,$source);ok(state($e,$b)==='stored','which takes it');
 $e=env();$source=new Source();receive($e,'image');receive($e,'image');pass($e,$source);ok($source->downloads===2,'quick files go in one pass, one after another');
 $e=env();receive($e,'image');$off=new Config([],static fn(string $n):?string=>$n==='HASH_KEY'?'k':null,true);$source=new Source();
-$store=new Store($e['db'],$e['clock'],$off);(new Worker($store,$e['inbound'],null,$e['clock'],null,null,$e['library'],$source))->run();
-ok($source->lookups===0,'the kill switch stops downloads too');
+$store=new Store($e['db'],$e['clock'],$off);$run=(new MediaLibrary($store,$e['root'],static fn():float=>1e12))->run($source);
+ok($source->lookups===0&&($run['skipped']??'')==='kill_switch','the kill switch stops downloads too');
 
-// Files never hold back what is already waiting: they come after the automations and the queued messages.
+// S3. One worker pass stores a new text exactly once; the media pass starts only after that and keeps one copy.
+$e=env();$e['inbound']->accept(['kind'=>'message','key'=>'msg:once','wamid'=>'wamid.once','bsuid'=>'CO.once','phone'=>null,'type'=>'image','text'=>'hola','media'=>['id'=>'123456','mime_type'=>'image/jpeg']]);
+$worker=new Worker($e['store'],$e['inbound'],null,$e['clock']);$run=$worker->run();
+$id=(int)$e['db']->one('SELECT id FROM '.$e['db']->table('messages').' WHERE wamid=?',['wamid.once'])['id'];
+$messages=static fn():int=>(int)$e['db']->one('SELECT COUNT(*) n FROM '.$e['db']->table('messages').' WHERE wamid=?',['wamid.once'])['n'];
+ok($run['inbox']===1&&$run['inbox_failed']===0&&$messages()===1&&state($e,$id)==='pending'&&!array_key_exists('media',$run),'the worker stores the text once and leaves the file pending');
+$source=new Source();$seen=[];
+$source->during=static function()use($messages,&$seen):void{$seen[]=$messages();};
+$media=$e['library']->run($source);
+ok($seen===[1]&&$source->lookups===1&&$source->downloads===1&&state($e,$id)==='stored'&&count(files($e))===1&&$media['errors']===[],'the download starts after the text and keeps one copy');
+$worker->run();$e['library']->run($source);
+ok($messages()===1&&$source->lookups===1&&$source->downloads===1&&count(files($e))===1,'repeating both passes neither repeats the text nor downloads a second copy');
+
+// The message worker never copies files: a pass takes the automations and the queued messages and leaves files alone.
+// The media pass copies them afterwards, under its own lease, and sends nothing.
 final class Silent implements WorkflowNotifier{public function notify(int $userId,string $subject,string $body,int $conversationId=0):bool{return true;}}
 /** Two queued replies and two automations that are due, plus two files to copy. */
 $busy=static function():array{
@@ -150,8 +190,8 @@ $busy=static function():array{
     $ids=[receive($e,'image',user:'CO.one'),receive($e,'image',user:'CO.two')];$e['clock']->advance(360);
     foreach(['CO.one','CO.two'] as $i=>$user)$e['store']->enqueue('intent:'.$i,(int)$e['store']->contact($user,null)['id'],'service','text',['messaging_product'=>'whatsapp','type'=>'text','text'=>['body'=>'hola']],'test');
     $sender=new SimulatedSender();
-    $worker=static fn(MediaSource $source):Worker=>new Worker($e['store'],$e['inbound'],new Dispatcher($e['store'],$policy,$e['config'],$e['clock'],$sender,new CircuitBreaker($e['store'],$e['config'],$e['clock']),new BudgetGuard($e['store'],$e['config'])),
-        $e['clock'],new WorkflowEngine($e['store'],$policy,$e['config'],$e['clock'],new Silent()),null,$e['library'],$source);
+    $worker=static fn():Worker=>new Worker($e['store'],$e['inbound'],new Dispatcher($e['store'],$policy,$e['config'],$e['clock'],$sender,new CircuitBreaker($e['store'],$e['config'],$e['clock']),new BudgetGuard($e['store'],$e['config'])),
+        $e['clock'],new WorkflowEngine($e['store'],$policy,$e['config'],$e['clock'],new Silent()));
     return [$e,$ids,$sender,$worker];
 };
 /** A Meta that takes the given seconds on each lookup and then times out, noting how many messages had left when asked. */
@@ -164,52 +204,34 @@ final class Slow implements MediaSource
     public function download(array $media): string{throw new TransportException('timeout');}
 }
 foreach([[[20,30],1],[[5,50],2],[[10,50],2],[[11,50],1]] as [$seconds,$lookups]){
-    [$e,$ids,$sender,$worker]=$busy();$source=new Slow($e['clock'],$sender,$seconds);$start=$e['clock']->now();
-    $run=$worker($source)->run();$case=implode('+',$seconds);
-    ok(($run['outbox']['sent']??0)===4&&count($sender->sent)===4&&($run['workflows']['done']??0)===2,"slow files $case: both queued replies and both automations leave in the same pass: ".json_encode($run));
-    ok($source->seen===array_fill(0,$lookups,4),"slow files $case: files are asked for only afterwards, while enough of the pass is left: ".json_encode($source->seen));
-    ok($e['clock']->now()-$start<=Worker::BUDGET_SECONDS,"slow files $case: the pass stays inside its budget");
+    [$e,$ids,$sender,$worker]=$busy();$source=new Slow($e['clock'],$sender,$seconds);
+    $run=$worker()->run();$case=implode('+',$seconds);
+    ok(($run['outbox']['sent']??0)===4&&count($sender->sent)===4&&($run['workflows']['done']??0)===2,"slow files $case: both queued replies and both automations leave in the worker pass: ".json_encode($run));
+    ok(!array_key_exists('media',$run)&&$source->seen===[]&&(int)$e['library']->get($ids[0])['attempts']===0,"slow files $case: the worker pass does not touch files");
+    $start=$e['clock']->now();$media=$e['library']->run($source);
+    ok($source->seen===array_fill(0,$lookups,4)&&($media['errors']??null)===[],"slow files $case: the media pass asks for as many as fit: ".json_encode($source->seen));
+    ok(count($sender->sent)===4&&$e['clock']->now()-$start<=MediaLibrary::BUDGET_SECONDS,"slow files $case: the media pass sends nothing and stays inside its budget");
 }
-// A pass already spent on the inbox or the messages leaves the files, and their attempts, for the next one.
-[$e,$ids,$sender,$worker]=$busy();$source=new Slow($e['clock'],$sender,[]);
-final class Tardy implements \Bakata\Core\WhatsApp\Sender{public function __construct(private SimulatedSender $inner,private FixedClock $clock,private int $seconds=3){}public function send(array $job,array $contact):\Bakata\Core\WhatsApp\SendResult{$this->clock->advance($this->seconds);return $this->inner->send($job,$contact);}}
-$policy=new Policy($e['store'],$e['config'],$e['clock']);
-(new Worker($e['store'],$e['inbound'],new Dispatcher($e['store'],$policy,$e['config'],$e['clock'],new Tardy($sender,$e['clock']),new CircuitBreaker($e['store'],$e['config'],$e['clock']),new BudgetGuard($e['store'],$e['config'])),
-    $e['clock'],new WorkflowEngine($e['store'],$policy,$e['config'],$e['clock'],new Silent()),null,$e['library'],$source))->run();
-ok(count($sender->sent)===4&&$source->seen===[]&&(int)$e['library']->get($ids[0])['attempts']===0,'after 12 s of sending no file is started');
-$worker($source)->run();ok($source->seen===[4,4],'the next pass takes them');
 
-// Sends that never let a pass be free in its first seconds cannot starve a file: overdue, it gets one try per pass.
-/** Files received now, then one pass a minute, each with one queued reply that takes 11 s. */
-$loaded=static function(Source $source,int $files):array{
-    $e=env(['monthly_budget_minor'=>100000]);$policy=new Policy($e['store'],$e['config'],$e['clock']);
-    $ids=[];for($i=0;$i<$files;$i++)$ids[]=receive($e,'image',user:'CO.load');
-    $contact=(int)$e['store']->contact('CO.load',null)['id'];$sender=new SimulatedSender();
-    $worker=new Worker($e['store'],$e['inbound'],new Dispatcher($e['store'],$policy,$e['config'],$e['clock'],new Tardy($sender,$e['clock'],11),new CircuitBreaker($e['store'],$e['config'],$e['clock']),new BudgetGuard($e['store'],$e['config'])),
-        $e['clock'],null,null,$e['library'],$source);
-    $minute=static function()use($e,$contact,$sender,$worker):void{
-        static $n=0;$n++;$start=$e['clock']->now();$before=count($sender->sent);
-        $e['db']->update('contacts',['last_inbound_at'=>$start],['id'=>$contact]); // the customer keeps the chat open
-        $e['store']->enqueue('load:'.$n,$contact,'service','text',['messaging_product'=>'whatsapp','type'=>'text','text'=>['body'=>'hola']],'test');
-        $run=$worker->run();
-        ok($run['errors']===[]&&count($sender->sent)===$before+1,"minute $n: the queued reply leaves: ".json_encode($run));
-        $e['clock']->advance(max(0,60-($e['clock']->now()-$start)));
-    };
-    return [$e,$ids,$minute,$sender];
-};
-$source=new Source();[$e,[$id],$minute,$sender]=$loaded($source,1);$received=$e['clock']->now();
-for($m=0;$m<7*1440+5&&state($e,$id)==='pending';$m++)$minute();
-$waited=$e['clock']->now()-$received;
-ok(state($e,$id)==='stored','under sustained sends a healthy file is stored before Meta drops it: '.state($e,$id).' after '.$waited.' s, attempts '.$e['library']->get($id)['attempts']);
-ok($waited>3600&&$waited<=3600+180&&$source->lookups===1,'after waiting about an hour, not before: '.$waited);
-ok(count($sender->sent)===$m,'every queued reply was sent');
-// Several overdue files: one per pass, and only after that pass has sent.
-$source=new Source();[$e,$ids,$minute,$sender]=$loaded($source,3);
-$seen=[];$source->during=static function()use(&$seen,$sender):void{$seen[]=count($sender->sent);};
-for($m=0;$m<60;$m++)$minute();
-ok($seen===[],'within the hour the 10 s rule holds');
-for($m=0;$m<3;$m++)$minute();
-ok($seen===[61,62,63],'one per pass, after the send: '.json_encode($seen));
+// The two passes have their own leases: neither waits for the other.
+[$e,$ids,$sender,$worker]=$busy();$source=new Source();
+$mediaLease=$e['store']->acquireLease(MediaLibrary::LEASE_KEY,150);ok($mediaLease!==null&&MediaLibrary::LEASE_KEY==='media:lease'&&MediaLibrary::LEASE_KEY!==Worker::LEASE_KEY,'the media lease has its own key');
+$run=$worker()->run();ok(!isset($run['skipped'])&&($run['outbox']['sent']??0)===4,'a media pass in progress does not stop the worker');
+ok(($e['library']->run($source)['skipped']??'')==='lease'&&$source->lookups===0&&(int)$e['library']->get($ids[0])['attempts']===0,'a second media pass skips without spending an attempt');
+$e['store']->releaseLease(MediaLibrary::LEASE_KEY,$mediaLease);
+$workerLease=$e['store']->acquireLease(Worker::LEASE_KEY,150);
+$run=$e['library']->run($source);ok(!isset($run['skipped'])&&$source->downloads===2&&state($e,$ids[0])==='stored','a worker pass in progress does not stop the media pass');
+ok($e['db']->one('SELECT n FROM '.$e['db']->table('counters').' WHERE k=?',[MediaLibrary::LEASE_KEY])===null&&$e['db']->one('SELECT n FROM '.$e['db']->table('counters').' WHERE k=?',[Worker::LEASE_KEY])!==null,'the media pass releases only its own lease');
+$e['store']->releaseLease(Worker::LEASE_KEY,$workerLease);
+$e=env();$source=new Source();receive($e,'image');receive($e,'image',user:'CO.other');$stuck=$e['store']->acquireLease(MediaLibrary::LEASE_KEY,150);
+$e['clock']->advance(151);$run=$e['library']->run($source);ok($source->downloads===2&&!isset($run['skipped']),'a lease left by a dead pass expires on its own');
+unset($stuck);
+
+// Nothing but files changes in a media pass: queued messages, events and automations stay as they were.
+[$e,$ids,$sender,$worker]=$busy();$e['inbound']->accept(['kind'=>'message','key'=>'msg:wait','wamid'=>'wamid.wait','bsuid'=>'CO.wait','phone'=>null,'type'=>'text','text'=>'hola']);
+$tables=['inbox','outbox','workflow_runs','campaigns'];$count=static function(array $e)use($tables):array{$n=[];foreach($tables as $t)$n[$t]=json_encode($e['db']->all('SELECT * FROM '.$e['db']->table($t)));return $n;};
+$before=$count($e);$e['library']->run(new Source());
+ok($count($e)===$before&&count($sender->sent)===0,'a media pass leaves inbox, automations, outbox and campaigns untouched and sends nothing');
 
 
 $e=env();$old=receive($e,'image',user:'CO.old');pass($e,new Source('old'));
@@ -245,6 +267,47 @@ $e=env(['retention_days'=>30]);$id=receive($e,'image');pass($e,new Source());$e[
 (new Privacy($e['store'],$e['config'],$e['library']))->purge($e['clock']->now()-30*86400);
 ok($e['library']->get($id)===null&&files($e)===[],'a shorter retention removes the file sooner');
 
+// ---------------------------------------------------------------- a restored backup: rows without files do not hold the quota
+
+/** Files of 8 bytes in a 20 byte quota, then the folder is restored without the first one. */
+$restored=static function(?\Closure $free=null):array{
+    $e=env([],$free,20);$ids=[];foreach(['a','b'] as $n)$ids[$n]=receive($e,'image',user:'CO.'.$n,text:'foto '.$n);
+    pass($e,new Source('same-byt'));$ids['c']=receive($e,'image',user:'CO.c',text:'foto c');
+    $e['paths']=[];foreach(['a','b'] as $n)$e['paths'][$n]=$e['root'].'/'.$e['library']->get($ids[$n])['file'];
+    return [$e,$ids];
+};
+[$e,$ids]=$restored();ok(state($e,$ids['a'])==='stored'&&state($e,$ids['b'])==='stored'&&state($e,$ids['c'])==='pending','two files stored, 16 of 20 bytes');
+unlink($e['paths']['a']);
+$run=pass($e,new Source('cccccccc'));
+ok(state($e,$ids['a'])==='unavailable'&&state($e,$ids['b'])==='stored'&&state($e,$ids['c'])==='stored'&&is_file($e['paths']['b']),'the row whose file is gone is given up, the present file stays and the new one fits');
+$thread=(new Inbox($e['store']))->thread((int)$e['db']->one('SELECT conversation_id FROM '.$e['db']->table('messages').' WHERE id=?',[$ids['a']])['conversation_id'],500)['messages'];
+ok(array_values(array_filter(array_column($thread,'body'),static fn($b)=>$b==='foto a'))!==[],'and its message is kept');
+ok((int)$e['db']->one('SELECT SUM(size) n FROM '.$e['db']->table('media_files').' WHERE status=?',['stored'])['n']===16,'only files that exist count');
+// Under the quota nothing is reconciled: a missing file is shown as gone by has(), but its row is not touched.
+$e=env([],null,100);$id=receive($e,'image');pass($e,new Source());unlink($e['root'].'/'.$e['library']->get($id)['file']);receive($e,'image',user:'CO.2');pass($e,new Source('other'));
+ok($e['library']->get($id)['status']==='stored','and not reconciled while there is room');
+// The free-space floor still applies after reconciling.
+$room=1e12;[$e,$ids]=$restored(static function()use(&$room):float{return $room;});$room=MediaLibrary::FREE_FLOOR+3;unlink($e['paths']['a']);pass($e,new Source('cccccccc'));
+ok(state($e,$ids['a'])==='unavailable'&&state($e,$ids['c'])==='no_space','the free-space floor still stops a new file');
+
+// Links are not "missing": they keep counting, and nothing is changed through them.
+$probe=sys_get_temp_dir().DIRECTORY_SEPARATOR.'bcc-link-'.bin2hex(random_bytes(4));$canLink=@symlink(__FILE__,$probe);@unlink($probe);
+if(!$canLink){echo "BCC media store: symlink controls SKIPPED (symlinks not permitted here)\n";}
+else{
+    [$e,$ids]=$restored();$out=dirname($e['root']).'/outside';mkdir($out);file_put_contents($out.'/secret','outside');
+    unlink($e['paths']['a']);symlink($out.'/secret',$e['paths']['a']);
+    pass($e,new Source('cccccccc'));
+    ok($e['library']->get($ids['a'])['status']==='stored'&&state($e,$ids['c'])==='no_space'&&file_get_contents($out.'/secret')==='outside'&&is_link($e['paths']['a']),'a linked file still counts and is left alone, so the new one does not fit');
+    // A dangling link is a link, not an absence.
+    [$e,$ids]=$restored();unlink($e['paths']['a']);symlink(dirname($e['root']).'/nowhere',$e['paths']['a']);pass($e,new Source('cccccccc'));
+    ok($e['library']->get($ids['a'])['status']==='stored'&&is_link($e['paths']['a'])&&state($e,$ids['c'])==='no_space','a dangling link is not reconciled either');
+    // A linked folder: nothing is read or changed, every row stays stored.
+    [$e,$ids]=$restored();$out=dirname($e['root']).'/moved';rename($e['root'],$out);symlink($out,$e['root']);
+    pass($e,new Source('cccccccc'));
+    ok($e['library']->get($ids['a'])['status']==='stored'&&$e['library']->get($ids['b'])['status']==='stored'&&count(glob($out.'/*')?:[])===2,'a linked folder leaves every row stored');
+    unlink($e['root']);
+}
+
 // ---------------------------------------------------------------- nothing outside the store is read, written or removed
 
 if(DIRECTORY_SEPARATOR==='/'){
@@ -261,7 +324,7 @@ if(DIRECTORY_SEPARATOR==='/'){
     // The store folder itself replaced by a link.
     $e=env();$id=receive($e,'image',user:'CO.root');pass($e,new Source());$file=$e['library']->get($id)['file'];$out=$outside($e);
     rename($e['root'],$out.'/moved');symlink($out.'/moved',$e['root']);file_put_contents($out.'/moved/orphan','x');touch($out.'/moved/orphan',time()-7200);
-    $snapshot=static function()use($out):array{$a=[];foreach(glob($out.'/moved/{,.}[!.]*',GLOB_BRACE) as $f)$a[basename($f)]=file_get_contents($f);return $a;};$before=$snapshot();
+    $snapshot=static function()use($out):array{$a=[];foreach(array_diff(scandir($out.'/moved'),['.','..']) as $n)$a[$n]=file_get_contents($out.'/moved/'.$n);return $a;};$before=$snapshot();
     ok($e['library']->response($id)===null,'a linked store serves nothing');
     $next=receive($e,'image',user:'CO.root2');pass($e,new Source('new'));
     ok(state($e,$next)==='pending'&&$snapshot()===$before,'nor receives anything');
@@ -312,7 +375,7 @@ $api=new Config(['phone_number_id'=>'123456789'],static fn(string $n):?string=>$
 $meta=new HttpResponse(200,'{"url":"https://lookaside.fbsbx.com/x","mime_type":"video/mp4","sha256":""}');
 $fetch=static function(array $e,HttpResponse|\Throwable ...$answers)use($api):array{
     $http=new FakeTransport();foreach($answers as $a)$http->push($a);$run=pass($e,null);unset($run);
-    (new Worker($e['store'],$e['inbound'],null,$e['clock'],null,null,$e['library'],new CloudApi($api,$http)))->run();return $http->requests;
+    pass($e,new CloudApi($api,$http));return $http->requests;
 };
 $e=env();$id=receive($e,'video');$fetch($e,$meta,new HttpResponse(200,str_repeat('a',16*1024*1024+1)));
 ok(state($e,$id)==='too_large'&&files($e)===[],'undeclared and over 16 MB: the chat says it is too large');

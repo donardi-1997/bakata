@@ -312,6 +312,10 @@ $worker=new Worker($e['store'],$e['inbound'],new Dispatcher($e['store'],$e['poli
 $e['db']->exec('DROP TABLE '.$e['db']->table('workflow_runs'));$pass=$worker->run();$again=(new Worker($e['store'],$e['inbound'],null,$e['clock'],$e['engine']))->run();
 wf($pass['outbox']!==$again['outbox']&&count($pass['errors'])===1&&str_starts_with($pass['errors'][0],'workflows:'),'the queue is attended even if the automations fail: '.json_encode($pass));
 
+// 12g2. The worker has no media at all: received files are only ever copied by the independent media pass.
+$e=env();$run=$e['worker']->run();
+wf(!array_key_exists('media',$run)&&(new ReflectionClass(Worker::class))->getConstructor()->getNumberOfParameters()===6&&!defined(Worker::class.'::MEDIA_SECONDS'),'the worker pass neither takes nor reports files: '.json_encode($run));
+
 // 12h. A passing fault gets another chance, a lasting one ends the run, and neither leaves half a message behind.
 $one=g(['a'=>$any,'b'=>$reply('Una')],['a>b']);$e=env();$id=flow($e,$one);$left=1;$e['db']->beforeQueue=static function()use(&$left):void{if($left-->0)throw new RuntimeException('deadlock');};
 says($e,'hola');wf(sentTexts($e)===[]&&rows($e,'outbox')===[]&&runs($e,$id)[0]['status']==='waiting','a fault undoes the step and waits');$e['clock']->advance(61);$e['worker']->run();wf(sentTexts($e)===['Una']&&runs($e,$id)[0]['status']==='done','and the next try answers once');

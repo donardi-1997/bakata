@@ -177,34 +177,74 @@ tienen un chat.
 
 ## 2f. Archivos que envían los clientes
 
-- El worker copia imágenes, audios, videos, documentos y stickers **al recibirlos** (Meta solo los
-  entrega durante 7 días). La copia queda en `wp-content/bakata-private-media/` (carpetas 0700,
-  archivos 0600, nombres al azar, `.htaccess` que niega todo), nunca en `uploads/`. Sin
-  `BAKATA_BCC_ACCESS_TOKEN` no se descarga nada.
+**Dos ciclos, ningún cruce.** El worker de `bakata_bcc_worker` procesa el inbox, los envíos y las
+automatizaciones; al procesar el mensaje deja la fila de `media_files`, pero ya **no descarga
+archivos**. Una entrada CLI aparte, `wp-content/plugins/bakata-core/bin/bcc-media.php`, carga
+WordPress y llama a `Runtime::runMedia()` para hacer un pase de `MediaLibrary::run()`. La unidad
+candidata `bakata-bcc-media.timer` la ejecuta cada minuto dentro del contenedor. No hay endpoint
+público ni WP-Cron. Antes de cargar WordPress, la entrada rechaza con código 78 si quien invoca PHP
+ya definió `DISABLE_WP_CRON=false` o `DOING_CRON=false`; si faltan, define ambas en `true`. En WP
+6.9, `DOING_CRON` evita que `default-filters` registre `wp_cron` en `init` y, por tanto, su ejecución
+en `shutdown`, aunque `wp-config` intente ponerla en `false`. Después de `wp-load`, la entrada
+vuelve a comprobar `DISABLE_WP_CRON`; si no sigue en `true`, sale con 78 antes de
+`Runtime::runMedia`, sin trabajo de medios. Estos archivos son un candidato local: **el timer no
+está instalado en el host**.
+
+- El pase de medios usa su propio lease `media:lease` (150 s, con dueño) y los bloqueos de la unidad
+  candidata; no toma `worker:lease` ni espera al worker, y libera solo su propio lease. Si otra
+  pasada de medios lo tiene, sale con 75. No toca inbox, automatizaciones, outbox ni campañas y no
+  envía mensajes. Sin `BAKATA_BCC_ACCESS_TOKEN` no gasta intentos; el interruptor de emergencia
+  detiene las descargas antes de tomar el lease.
+- Imágenes, audios, videos, documentos y stickers quedan en
+  `wp-content/bakata-private-media/` (carpetas 0700, archivos 0600, nombres al azar,
+  `.htaccess` que niega todo), nunca en `uploads/`. Meta solo los entrega durante 7 días.
 - Si la carpeta o un archivo se reemplaza por un enlace simbólico, el plugin no lee, escribe ni
-  borra a través de él: el chat dice que el archivo no está disponible y lo que quede al otro lado
-  se revisa a mano.
-- Las descargas van al final de cada pase del worker, después de envíos y automatizaciones, y
-  normalmente solo empiezan en sus primeros 10 s. Un archivo que lleva más de 1 hora esperando su
-  turno (por ejemplo, durante una campaña) se intenta igual, uno por pase, para que no venza el
-  plazo de 7 días de Meta. Ese pase puede pasar de 60 s (hasta unos 50 s más) y atrasar un minuto
-  el siguiente.
+  borra a través de él: el chat dice que el archivo no está disponible. Un enlace presente sigue
+  contando para la cuota y no se marca como faltante; lo que quede al otro lado se revisa a mano.
+- El pase planifica como máximo 60 s: el primer archivo siempre puede empezar y los siguientes
+  solo si quedan 50 s para el peor caso previsto (20 s de metadatos y 30 s de descarga). Los
+  tiempos reales de red no se dan por probados. Los reintentos conservan las esperas de 5 min,
+  30 min, 2 h, 6 h, 12 h, 1 día, 1 día, 2 días y 2 días; si una pasada llega tarde, la espera se
+  acorta para que quepan los intentos restantes antes de `created_at + sum(RETRY)`, nunca por
+  debajo de 60 s. El décimo intento es el último.
+- Límites: 16 MB por archivo, 1 GiB en total y siempre 3 GiB libres en el disco. Solo cuando una
+  copia nueva no cabe en la cuota se revisan las filas `stored`: una cuya ruta privada validada
+  falta y no es un enlace pasa a `unavailable`, conservando su mensaje, y se recalcula la cuota
+  una vez. Los archivos presentes y los enlaces siguen contando. El piso de espacio libre se
+  aplica igual después de esa conciliación. El chat dice si un archivo pesa demasiado, no hubo
+  espacio o ya no está disponible.
 - Se ven en Chats; el endpoint `admin-post.php?action=bakata_bcc_media` pide `manage_woocommerce`
   y nonce, y solo recibe el número local del mensaje.
-- Límites: 16 MB por archivo, 1 GiB en total y siempre 3 GiB libres en el disco. El chat dice si
-  un archivo pesa demasiado, no hubo espacio o ya no está disponible. Los reintentos se reparten
-  en los 7 días; el interruptor de emergencia también detiene las descargas.
 - Ningún archivo dura más de 180 días, aunque `retention_days` sea mayor (el texto sí se conserva);
   una retención menor también aplica a los archivos.
 - Se borran con el chat: la retención (`retention_days`) y el borrado de un cliente eliminan la
   fila (`media_files`) y el archivo; la tarea diaria retira los archivos huérfanos.
 - No van en los respaldos (ver `docs/production.md`): después de restaurar, los chats dicen
   «El archivo no está disponible». Las instantáneas de disco de Lightsail sí los incluyen.
-- Orden de despliegue: primero los pasos en el host (imagen del proxy que permite
-  `lookaside.fbsbx.com` y script de respaldo que excluye la carpeta) y después la versión. La
-  migración (esquema 3) solo agrega una tabla; una versión anterior la ignora, **pero no borra
-  los archivos** al aplicar retención o borrar un cliente.
-- Los mensajes recibidos antes de esta versión no se copian.
+
+**Orden de activación previsto (aún no ejecutado en el host).** Primero se verifican el proxy
+(`lookaside.fbsbx.com`) y la exclusión de respaldos. Después se instala el timer en modo inocuo
+con la versión anterior: sin `bin/bcc-media.php` la unidad termina bien sin descargar. Solo
+cuando eso está comprobado se activa la versión nueva y se verifica que toma la cola. La
+migración (esquema 3) solo agrega una tabla; una versión anterior la ignora, **pero no borra los
+archivos** al aplicar retención o borrar un cliente. Los mensajes recibidos antes de esta versión
+no se copian.
+
+**Reversión y limpieza.** `infra/prod4gb/install-bcc-media-timer.sh --rollback` detiene y retira
+solo el timer y el servicio de medios fijados; deja `bakata-wp-cron` y las demás unidades intactos.
+No mata un PHP que ya haya quedado corriendo ni vacía la cola: hay que esperar y comprobarlo. Si
+la versión a la que se vuelve también descarga desde el worker, se retira primero el timer para no
+tener dos consumidores. Después se revierte la release si hace falta. Los adjuntos pendientes
+siguen pendientes; las filas y los archivos no se borran con la reversión. La limpieza de datos se
+hace solo por retención/privacidad o revisión manual sin atravesar enlaces. Los leases de
+`media:lease` caducan solos; no se borran contadores a mano ni se da por drenada la cola.
+
+**Alcance verificado.** Las regresiones PHP usan SQLite y un reloj fijo: worker independiente,
+restauración con cuota, controles de archivos presentes y enlaces, recuperación simulada al sexto
+día, tiempos de reintento y leases. La prueba de la CLI usa un `wp-load` falso y procesos aislados;
+no ejercita WP-Cron real. El ensayo del instalador usa systemd simulado y no toca un host. No se
+ha instalado el timer en producción, no se ha hecho una descarga real de Meta ni se ha observado
+un timeout real; el día 6 y las diez consultas son una simulación, no una garantía del proveedor.
 
 ## 3. Incidentes frecuentes
 
@@ -233,7 +273,8 @@ tienen un chat.
 - El webhook solo guarda eventos firmados. Quien los procesa es el hook
   `bakata_bcc_worker` (cada minuto): recupera locks vencidos, procesa el inbox
   (mensajes, estados de entrega, estados de plantilla) y, solo si todos los gates
-  de envío en vivo están abiertos, despacha el outbox.
+  de envío en vivo están abiertos, despacha el outbox. No descarga adjuntos:
+  estos esperan al pase independiente de medios de la sección 2f.
 - WP-Cron solo corre con tráfico: en producción desactivá `wp-cron` por visita y
   programá un cron del sistema (`wp cron event run bakata_bcc_worker`, cada minuto).
 - Un pase en curso mantiene un lease con dueño de 150 s (`worker:lease`, mayor que el lock de 120 s por fila); si otro pase llega

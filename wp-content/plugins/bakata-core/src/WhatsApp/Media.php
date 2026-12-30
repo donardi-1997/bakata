@@ -3,7 +3,9 @@ declare(strict_types=1);
 namespace Bakata\Core\WhatsApp;
 
 /**
- * Private copy of the files customers send. Meta keeps them for 7 days, so the worker takes a copy on receipt.
+ * Private copy of the files customers send. Meta keeps them for 7 days, so the media command takes a copy on receipt.
+ *
+ * The message worker leaves every download to the independent media pass (`MediaLibrary::run`), which has its own lease.
  *
  * The folder lives in wp-content (the only path that survives releases), outside uploads/: it refuses web requests
  * and the names are random. A file leaves it only through the authenticated endpoint of the panel.
@@ -23,6 +25,14 @@ final class MediaLibrary
     /** Wait after each failed attempt. They add up to less than 7 days, and a day offline uses about half. */
     private const RETRY = [300, 1800, 7200, 21600, 43200, 86400, 86400, 172800, 172800];
     private const MAX_ATTEMPTS = 10;
+    /** The media pass has its own lease, so it never waits for, or blocks, the message worker. */
+    public const LEASE_KEY = 'media:lease';
+    public const LEASE_SECONDS = 150;
+    public const BUDGET_SECONDS = 60;
+    /** The slowest file: a 20 s lookup and a 30 s download through the commerce proxy. */
+    public const MEDIA_SECONDS = 50;
+    /** The shortest wait between two attempts at the same file. */
+    private const MIN_RETRY = 60;
     /** A file or half download nobody owns is removed once it is clearly not in progress. */
     private const ORPHAN_AGE = 3600;
 
@@ -58,6 +68,44 @@ final class MediaLibrary
     }
 
     /**
+     * One bounded pass over the due files, run by the media command and never by the message worker. Nothing is sent
+     * and no other queue is touched. A file starts only while the pass still has room for its slowest case (the first
+     * one always does). Without a source (no access token) no attempt is spent.
+     *
+     * @return array<string,mixed>
+     */
+    public function run(?MediaSource $source, int $limit = 20): array
+    {
+        try {
+            if ($this->store->config->killSwitch()) { return ['skipped' => 'kill_switch']; }
+            $lease = $this->store->acquireLease(self::LEASE_KEY, self::LEASE_SECONDS);
+        } catch (\Throwable $e) {
+            return ['skipped' => 'error', 'errors' => [get_class($e)]];
+        }
+        if ($lease === null) { return ['skipped' => 'lease']; }
+        $result = ['media' => null, 'errors' => []];
+        try {
+            $start = $this->store->clock->now();
+            $this->expire();
+            if ($source !== null) {
+                for ($i = 0; $i < $limit; $i++) {
+                    if ($i > 0 && $this->store->clock->now() > $start + self::BUDGET_SECONDS - self::MEDIA_SECONDS) { break; }
+                    if (!$this->store->renewLease(self::LEASE_KEY, $lease, self::LEASE_SECONDS)) { $result['skipped_after'] = 'lease_lost'; break; }
+                    $outcome = $this->fetch($source);
+                    if ($outcome === null) { break; }
+                    $result['media'][$outcome] = ($result['media'][$outcome] ?? 0) + 1;
+                }
+            }
+        } catch (\Throwable $e) {
+            $result['errors'][] = 'media:' . get_class($e);
+        } finally {
+            try { $this->store->releaseLease(self::LEASE_KEY, $lease); }
+            catch (\Throwable $e) { $result['errors'][] = 'release:' . get_class($e); } // the lease expires on its own
+        }
+        return $result;
+    }
+
+    /**
      * Copies the next due file.
      *
      * @param int $waiting only a file that has been due for more than these seconds
@@ -68,14 +116,14 @@ final class MediaLibrary
         if ($this->root === null) { return null; }
         $db = $this->store->db;
         $now = $this->store->clock->now();
-        $row = $db->one('SELECT f.id,f.file,f.mime,f.attempts,m.media FROM ' . $this->t('media_files') . ' f JOIN ' . $this->t('messages') . ' m ON m.id=f.message_id'
+        $row = $db->one('SELECT f.id,f.file,f.mime,f.attempts,f.created_at,m.media FROM ' . $this->t('media_files') . ' f JOIN ' . $this->t('messages') . ' m ON m.id=f.message_id'
             . ' WHERE f.status IN (?,?) AND f.attempts<? AND f.next_attempt_at<=? AND f.created_at>=? ORDER BY f.next_attempt_at,f.id LIMIT 1',
             ['pending', 'no_space', self::MAX_ATTEMPTS, $now - ($waiting > 0 ? $waiting + 1 : 0), $now - self::DEADLINE]);
         if ($row === null) { return null; }
         $id = (int) $row['id'];
         $attempt = (int) $row['attempts'] + 1;
         // Counted before the network call: a process that dies here does not try the same file for ever.
-        $db->update('media_files', ['attempts' => $attempt, 'next_attempt_at' => $now + (self::RETRY[$attempt - 1] ?? 0), 'updated_at' => $now], ['id' => $id]);
+        $db->update('media_files', ['attempts' => $attempt, 'next_attempt_at' => $this->nextAttempt($now, $attempt, (int) $row['created_at']), 'updated_at' => $now], ['id' => $id]);
         try {
             $facts = $source->media((string) (Store::decode((string) $row['media'])['id'] ?? ''));
             $declared = (int) ($facts['file_size'] ?? 0);
@@ -102,6 +150,19 @@ final class MediaLibrary
         }
     }
 
+    /**
+     * When to try again. On time it is the usual wait. After a late pass the wait is cut so the attempts still to come
+     * fit before the end of the schedule (created_at plus every wait), at least MIN_RETRY apart: a long outage does not
+     * use up the attempts, and a recovery near the end is never a burst.
+     */
+    private function nextAttempt(int $now, int $attempt, int $createdAt): int
+    {
+        if ($attempt >= self::MAX_ATTEMPTS) { return $now; }
+        $due = $now + self::RETRY[$attempt - 1];
+        $latest = $createdAt + array_sum(self::RETRY) - (self::MAX_ATTEMPTS - $attempt - 1) * self::MIN_RETRY;
+        return max($now + self::MIN_RETRY, min($due, $latest));
+    }
+
     private function settle(int $id, string $status): string
     {
         $this->store->db->update('media_files', ['status' => $status, 'updated_at' => $this->store->clock->now()], ['id' => $id]);
@@ -110,9 +171,28 @@ final class MediaLibrary
 
     private function room(int $size): bool
     {
-        $used = (int) ($this->store->db->one('SELECT SUM(size) n FROM ' . $this->t('media_files') . ' WHERE status=?', ['stored'])['n'] ?? 0);
+        $used = $this->used();
+        // A restored backup has the rows but not the files: only then are the missing ones given up, once.
+        if ($used + $size > $this->quota && $this->reconcile() > 0) { $used = $this->used(); }
         $free = $this->freeSpace !== null ? (float) ($this->freeSpace)() : (float) disk_free_space((string) $this->root);
         return $used + $size <= $this->quota && $free - $size >= self::FREE_FLOOR;
+    }
+
+    private function used(): int
+    {
+        return (int) ($this->store->db->one('SELECT SUM(size) n FROM ' . $this->t('media_files') . ' WHERE status=?', ['stored'])['n'] ?? 0);
+    }
+
+    /** Marks unavailable the stored rows whose private file is really absent; links, present files and the message stay. */
+    private function reconcile(): int
+    {
+        $gone = 0;
+        foreach ($this->store->db->all('SELECT id,file FROM ' . $this->t('media_files') . ' WHERE status=?', ['stored']) as $row) {
+            $path = $this->path((string) $row['file']);
+            if ($path === null || is_link($path) || file_exists($path)) { continue; }
+            $gone += $this->store->db->update('media_files', ['status' => 'unavailable', 'updated_at' => $this->store->clock->now()], ['id' => (int) $row['id'], 'status' => 'stored']);
+        }
+        return $gone;
     }
 
     private function prepare(): void
