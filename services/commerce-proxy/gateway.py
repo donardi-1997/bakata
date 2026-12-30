@@ -15,6 +15,7 @@ import time
 PROVIDERS = {
     "api.dropi.co.": "dropi",
     "api.mercadopago.com.": "mercadopago",
+    "graph.facebook.com.": "whatsapp",
 }
 HOSTS = tuple(PROVIDERS)
 # Raw TCP relay for SMTPS. No TLS termination: the client verifies the origin.
@@ -29,7 +30,7 @@ SETS = {**PROVIDERS, MAIL_HOST: MAIL_SET}
 MAX_RELAYS = 8
 RELAY_IDLE_SECONDS = 120
 RELAY_MAX_SECONDS = 300
-# Recovery/attach requires Dropi; Mercado Pago is allowlisted but not gating.
+# Recovery/attach requires Dropi; Mercado Pago and Meta are allowlisted but not gating.
 REQUIRED_PROVIDER = "api.dropi.co."
 STATE = Path("/run/commerce-health.json")
 LOCK = threading.Lock()
