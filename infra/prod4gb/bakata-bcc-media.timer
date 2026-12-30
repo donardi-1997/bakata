@@ -1,0 +1,10 @@
+[Unit]
+Description=Process Bakata WhatsApp attachments every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+Unit=bakata-bcc-media.service
+
+[Install]
+WantedBy=timers.target
