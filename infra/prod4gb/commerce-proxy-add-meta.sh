@@ -20,11 +20,21 @@ healthy(){ # image id
   return 1
 }
 restore(){ # only the image line: other settings may have changed since apply
-  prev=$(sudo sed -n 's/^COMMERCE_IMAGE=//p' "$backup")
-  [ -n "$prev" ] || die "la copia anterior no tiene imagen. Avisa ya."
-  sudo sed -i "s|^COMMERCE_IMAGE=.*|COMMERCE_IMAGE=$prev|" "$env_file"
-  sudo systemctl restart bakata-commerce-proxy.service
-  healthy "$(image)" || die "se restauro la imagen anterior pero el proxy NO esta sano. Avisa ya."
+  prev=$(sudo sed -n 's/^COMMERCE_IMAGE=//p' "$backup") || die "no se pudo leer la copia anterior. Avisa ya."
+  [[ "$prev" =~ ^sha256:[0-9a-f]{64}$ ]] || die "la copia anterior no tiene una imagen valida. Avisa ya."
+  line=$(sudo sed -n '/^COMMERCE_IMAGE=/=' "$env_file") || die "no se pudo leer la configuracion actual. Avisa ya."
+  if [ -n "$line" ]; then
+    sudo sed -i "s|^COMMERCE_IMAGE=.*|COMMERCE_IMAGE=$prev|" "$env_file" || die "no se pudo restaurar la imagen anterior. Avisa ya."
+  else
+    sudo sed -i -e "\$a COMMERCE_IMAGE=$prev" "$env_file" || die "no se pudo restaurar la imagen anterior. Avisa ya."
+    # sed cannot append after the last line of an empty file.
+    if [ -z "$(image)" ]; then
+      printf 'COMMERCE_IMAGE=%s\n' "$prev" | sudo tee -a "$env_file" >/dev/null || die "no se pudo restaurar la imagen anterior. Avisa ya."
+    fi
+  fi
+  [ "$(image)" = "$prev" ] || die "no se pudo confirmar la imagen anterior. Avisa ya."
+  sudo systemctl restart bakata-commerce-proxy.service || die "no se pudo reiniciar el proxy con la imagen anterior. Avisa ya."
+  healthy "$prev" || die "se restauro la imagen anterior pero el proxy NO esta sano. Avisa ya."
 }
 exec 9>/tmp/metaproxy.lock; flock -n 9 || die "ya hay otra ejecucion."
 action=${1:-}
@@ -56,7 +66,7 @@ apply)
   new=$(sudo docker image inspect -f '{{.Id}}' bakata-commerce-proxy:meta)
   [ "$(sum_in "$new" /opt/commerce/gateway.py) $(sum_in "$new" /etc/commerce/squid.conf)" = "$new_g $new_s" ] || die "imagen inesperada. No se cambio nada."
   sudo docker run --rm --network none --cap-add NET_ADMIN --entrypoint /usr/bin/python3 "$new" -c 'import sys,pwd; sys.path.insert(0,"/opt/commerce"); import gateway as g; g.nft(g.guard_script(pwd.getpwnam("proxy").pw_uid, pwd.getpwnam("unbound").pw_uid, pwd.getpwnam(g.MAIL_USER).pw_uid))' || die "las reglas de red no cargan. No se cambio nada."
-  sudo cp -p "$env_file" "$backup"
+  sudo cp -p "$env_file" "$backup" || die "no se pudo guardar la copia anterior. No se cambio nada."
   trap 'restore; rm -rf "$work"; echo "ALTO: interrumpido o fallo; volvi a la imagen anterior."' EXIT
   sudo sed -i "s|^COMMERCE_IMAGE=.*|COMMERCE_IMAGE=$new|" "$env_file"
   sudo systemctl restart bakata-commerce-proxy.service
