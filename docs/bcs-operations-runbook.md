@@ -184,9 +184,11 @@ tienen un chat.
 - Si la carpeta o un archivo se reemplaza por un enlace simbólico, el plugin no lee, escribe ni
   borra a través de él: el chat dice que el archivo no está disponible y lo que quede al otro lado
   se revisa a mano.
-- Las descargas van al final de cada pase del worker y solo empiezan en sus primeros 10 s, para
-  no atrasar envíos ni automatizaciones. Con envíos largos (una campaña) los archivos esperan;
-  si eso dura varios días, se acerca el plazo de 7 de Meta.
+- Las descargas van al final de cada pase del worker, después de envíos y automatizaciones, y
+  normalmente solo empiezan en sus primeros 10 s. Un archivo que lleva más de 1 hora esperando su
+  turno (por ejemplo, durante una campaña) se intenta igual, uno por pase, para que no venza el
+  plazo de 7 días de Meta. Ese pase puede pasar de 60 s (hasta unos 50 s más) y atrasar un minuto
+  el siguiente.
 - Se ven en Chats; el endpoint `admin-post.php?action=bakata_bcc_media` pide `manage_woocommerce`
   y nonce, y solo recibe el número local del mensaje.
 - Límites: 16 MB por archivo, 1 GiB en total y siempre 3 GiB libres en el disco. El chat dice si

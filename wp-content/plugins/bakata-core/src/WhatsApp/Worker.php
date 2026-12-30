@@ -8,7 +8,7 @@ namespace Bakata\Core\WhatsApp;
  *
  * - Overlapping passes are prevented by an owner-fenced lease that outlives any single job
  *   (LEASE_SECONDS > Store::LOCK_SECONDS) and is released only by the pass that took it.
- * - Files customers sent are copied last, sequentially and only with budget to spare, see MediaLibrary.
+ * - Files customers sent are copied last and sequentially: with budget to spare, or one per pass once overdue.
  * - Jobs are claimed one at a time; each queue has its own share of BUDGET_SECONDS (the inbox stops at half, the
  *   automations at three quarters, the outbox at the full budget and always processes at least one job), so none can starve another and
  *   a pass finishes well inside its lease without ever pre-claiming rows it cannot reach.
@@ -26,6 +26,8 @@ final class Worker
     public const BUDGET_SECONDS=60;
     /** The slowest file: a 20 s lookup and a 30 s download through the commerce proxy. */
     public const MEDIA_SECONDS=50;
+    /** How long a due file waits for a pass with room before it is tried anyway. */
+    public const MEDIA_PATIENCE=3600;
 
     public function __construct(
         private Store $store,
@@ -77,12 +79,17 @@ final class Worker
             }while($fed>0);
             // Received files last, after everything already waiting, one at a time and outside the inbox job, whose retry
             // would replay automations. A file starts only while the pass still has room for its slowest case, so it
-            // delays neither this pass nor the next. Without a source (no access token) no attempt is spent.
+            // delays neither this pass nor the next. So that busy passes cannot starve it until Meta drops it, a file
+            // overdue for MEDIA_PATIENCE gets one try in a pass that had no room. Without a source (no access token)
+            // no attempt is spent.
             try{
                 $this->media?->expire();
-                if($this->media!==null&&$this->mediaSource!==null)for($i=0;$i<$limit&&$this->clock->now()<=$start+self::BUDGET_SECONDS-self::MEDIA_SECONDS&&$keepLease();$i++){
-                    $outcome=$this->media->fetch($this->mediaSource);if($outcome===null)break;
+                if($this->media!==null&&$this->mediaSource!==null)for($i=0;$i<$limit;$i++){
+                    $room=$this->clock->now()<=$start+self::BUDGET_SECONDS-self::MEDIA_SECONDS;
+                    if((!$room&&$i>0)||!$keepLease())break;
+                    $outcome=$this->media->fetch($this->mediaSource,$room?0:self::MEDIA_PATIENCE);if($outcome===null)break;
                     $result['media'][$outcome]=($result['media'][$outcome]??0)+1;
+                    if(!$room)break;
                 }
             }catch(\Throwable $e){$result['errors'][]='media:'.get_class($e);}
         }catch(\Throwable $e){

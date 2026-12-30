@@ -172,14 +172,45 @@ foreach([[[20,30],1],[[5,50],2],[[10,50],2],[[11,50],1]] as [$seconds,$lookups])
 }
 // A pass already spent on the inbox or the messages leaves the files, and their attempts, for the next one.
 [$e,$ids,$sender,$worker]=$busy();$source=new Slow($e['clock'],$sender,[]);
-final class Tardy implements \Bakata\Core\WhatsApp\Sender{public function __construct(private SimulatedSender $inner,private FixedClock $clock){}public function send(array $job,array $contact):\Bakata\Core\WhatsApp\SendResult{$this->clock->advance(3);return $this->inner->send($job,$contact);}}
+final class Tardy implements \Bakata\Core\WhatsApp\Sender{public function __construct(private SimulatedSender $inner,private FixedClock $clock,private int $seconds=3){}public function send(array $job,array $contact):\Bakata\Core\WhatsApp\SendResult{$this->clock->advance($this->seconds);return $this->inner->send($job,$contact);}}
 $policy=new Policy($e['store'],$e['config'],$e['clock']);
 (new Worker($e['store'],$e['inbound'],new Dispatcher($e['store'],$policy,$e['config'],$e['clock'],new Tardy($sender,$e['clock']),new CircuitBreaker($e['store'],$e['config'],$e['clock']),new BudgetGuard($e['store'],$e['config'])),
     $e['clock'],new WorkflowEngine($e['store'],$policy,$e['config'],$e['clock'],new Silent()),null,$e['library'],$source))->run();
 ok(count($sender->sent)===4&&$source->seen===[]&&(int)$e['library']->get($ids[0])['attempts']===0,'after 12 s of sending no file is started');
 $worker($source)->run();ok($source->seen===[4,4],'the next pass takes them');
 
-// ---------------------------------------------------------------- retention and erasure
+// Sends that never let a pass be free in its first seconds cannot starve a file: overdue, it gets one try per pass.
+/** Files received now, then one pass a minute, each with one queued reply that takes 11 s. */
+$loaded=static function(Source $source,int $files):array{
+    $e=env(['monthly_budget_minor'=>100000]);$policy=new Policy($e['store'],$e['config'],$e['clock']);
+    $ids=[];for($i=0;$i<$files;$i++)$ids[]=receive($e,'image',user:'CO.load');
+    $contact=(int)$e['store']->contact('CO.load',null)['id'];$sender=new SimulatedSender();
+    $worker=new Worker($e['store'],$e['inbound'],new Dispatcher($e['store'],$policy,$e['config'],$e['clock'],new Tardy($sender,$e['clock'],11),new CircuitBreaker($e['store'],$e['config'],$e['clock']),new BudgetGuard($e['store'],$e['config'])),
+        $e['clock'],null,null,$e['library'],$source);
+    $minute=static function()use($e,$contact,$sender,$worker):void{
+        static $n=0;$n++;$start=$e['clock']->now();$before=count($sender->sent);
+        $e['db']->update('contacts',['last_inbound_at'=>$start],['id'=>$contact]); // the customer keeps the chat open
+        $e['store']->enqueue('load:'.$n,$contact,'service','text',['messaging_product'=>'whatsapp','type'=>'text','text'=>['body'=>'hola']],'test');
+        $run=$worker->run();
+        ok($run['errors']===[]&&count($sender->sent)===$before+1,"minute $n: the queued reply leaves: ".json_encode($run));
+        $e['clock']->advance(max(0,60-($e['clock']->now()-$start)));
+    };
+    return [$e,$ids,$minute,$sender];
+};
+$source=new Source();[$e,[$id],$minute,$sender]=$loaded($source,1);$received=$e['clock']->now();
+for($m=0;$m<7*1440+5&&state($e,$id)==='pending';$m++)$minute();
+$waited=$e['clock']->now()-$received;
+ok(state($e,$id)==='stored','under sustained sends a healthy file is stored before Meta drops it: '.state($e,$id).' after '.$waited.' s, attempts '.$e['library']->get($id)['attempts']);
+ok($waited>3600&&$waited<=3600+180&&$source->lookups===1,'after waiting about an hour, not before: '.$waited);
+ok(count($sender->sent)===$m,'every queued reply was sent');
+// Several overdue files: one per pass, and only after that pass has sent.
+$source=new Source();[$e,$ids,$minute,$sender]=$loaded($source,3);
+$seen=[];$source->during=static function()use(&$seen,$sender):void{$seen[]=count($sender->sent);};
+for($m=0;$m<60;$m++)$minute();
+ok($seen===[],'within the hour the 10 s rule holds');
+for($m=0;$m<3;$m++)$minute();
+ok($seen===[61,62,63],'one per pass, after the send: '.json_encode($seen));
+
 
 $e=env();$old=receive($e,'image',user:'CO.old');pass($e,new Source('old'));
 $e['clock']->advance(181*86400);$new=receive($e,'image',user:'CO.new');pass($e,new Source('new'));

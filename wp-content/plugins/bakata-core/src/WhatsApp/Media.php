@@ -57,15 +57,20 @@ final class MediaLibrary
             ['unavailable', $now, 'pending', $now - self::DEADLINE, self::MAX_ATTEMPTS, $now]);
     }
 
-    /** Copies the next due file. @return ?string what happened, or null when there was nothing to do */
-    public function fetch(MediaSource $source): ?string
+    /**
+     * Copies the next due file.
+     *
+     * @param int $waiting only a file that has been due for more than these seconds
+     * @return ?string what happened, or null when there was nothing to do
+     */
+    public function fetch(MediaSource $source, int $waiting = 0): ?string
     {
         if ($this->root === null) { return null; }
         $db = $this->store->db;
         $now = $this->store->clock->now();
         $row = $db->one('SELECT f.id,f.file,f.mime,f.attempts,m.media FROM ' . $this->t('media_files') . ' f JOIN ' . $this->t('messages') . ' m ON m.id=f.message_id'
             . ' WHERE f.status IN (?,?) AND f.attempts<? AND f.next_attempt_at<=? AND f.created_at>=? ORDER BY f.next_attempt_at,f.id LIMIT 1',
-            ['pending', 'no_space', self::MAX_ATTEMPTS, $now, $now - self::DEADLINE]);
+            ['pending', 'no_space', self::MAX_ATTEMPTS, $now - ($waiting > 0 ? $waiting + 1 : 0), $now - self::DEADLINE]);
         if ($row === null) { return null; }
         $id = (int) $row['id'];
         $attempt = (int) $row['attempts'] + 1;
