@@ -1,0 +1,65 @@
+# Owner step: allow graph.facebook.com in the running commerce proxy image.
+# Paste into the server shell, then: metaproxy check | apply | rollback
+metaproxy()(
+set -euo pipefail
+env_file=${BCC_ENV_FILE:-/etc/bakata-commerce/service.env}
+backup=$env_file.pre-meta
+old_g=55275500f0f9cdb98d7151e2b9d8c55f348cd1bb2313a3aca3c19f8fcb07a2b8
+old_s=76d9eb0553de01b7281d35e5fa6021f45126efc7bea9fa33f484c6f01941bf6c
+new_g=4b19ea6ca56a561547676f809d33ae86be5523444ce44ddef2e588447dce7694
+new_s=55dd8027dbcc62cc52e00d115f79752a5ac2c288fac7329d7d118eabc2f03765
+die(){ echo "ALTO: $*"; exit 1; }
+image(){ sudo sed -n 's/^COMMERCE_IMAGE=//p' "$env_file"; }
+sum_in(){ sudo docker run --rm --network none --entrypoint cat "$1" "$2" | sha256sum | cut -c1-64; }
+healthy(){ # image id
+  for _ in $(seq 45); do
+    c=$(sudo docker ps -qf name=bakata-commerce-proxy)
+    if [ -n "$c" ] && [ "$(sudo docker inspect -f '{{.State.Health.Status}} {{.Image}}' "$c")" = "healthy $1" ]; then return 0; fi
+    sleep 2
+  done
+  return 1
+}
+restore(){
+  sudo cp -p "$backup" "$env_file"
+  sudo systemctl restart bakata-commerce-proxy.service
+  healthy "$(image)" || die "se restauro la imagen anterior pero el proxy NO esta sano. Avisa ya."
+}
+exec 9>/tmp/metaproxy.lock; flock -n 9 || die "ya hay otra ejecucion."
+action=${1:-}
+current=$(image); [ -n "$current" ] || die "no encuentro la imagen configurada."
+g=$(sum_in "$current" /opt/commerce/gateway.py); s=$(sum_in "$current" /etc/commerce/squid.conf)
+case $action in
+check)
+  if [ "$g $s" = "$new_g $new_s" ]; then echo "ESTADO: Meta YA esta permitido."
+  elif [ "$g $s" = "$old_g $old_s" ]; then healthy "$current" || die "el proxy no esta sano."; echo "ESTADO: listo para aplicar (Meta todavia no permitido)."
+  else die "los archivos del proxy no son los esperados. No se cambio nada."; fi ;;
+apply)
+  if [ "$g $s" = "$new_g $new_s" ]; then echo "ESTADO: Meta ya estaba permitido."; exit 0; fi
+  [ "$g $s" = "$old_g $old_s" ] || die "archivos inesperados. No se cambio nada."
+  healthy "$current" || die "el proxy no esta sano. No se cambio nada."
+  work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+  sudo docker run --rm --network none --entrypoint cat "$current" /opt/commerce/gateway.py > "$work/gateway.py"
+  sudo docker run --rm --network none --entrypoint cat "$current" /etc/commerce/squid.conf > "$work/squid.conf"
+  sed -i -e 's/^    "api.mercadopago.com.": "mercadopago",$/&\n    "graph.facebook.com.": "whatsapp",/' -e 's/Mercado Pago is allowlisted but not gating\./Mercado Pago and Meta are allowlisted but not gating./' "$work/gateway.py"
+  sed -i 's/^\(acl exact_providers dstdomain .*api\.mercadopago\.com\)$/\1 graph.facebook.com/' "$work/squid.conf"
+  [ "$(sha256sum < "$work/gateway.py" | cut -c1-64) $(sha256sum < "$work/squid.conf" | cut -c1-64)" = "$new_g $new_s" ] || die "el cambio no dio el resultado revisado. No se cambio nada."
+  sudo docker tag "$current" bakata-commerce-proxy:pre-meta
+  printf 'FROM bakata-commerce-proxy:pre-meta\nCOPY gateway.py /opt/commerce/gateway.py\nCOPY squid.conf /etc/commerce/squid.conf\n' > "$work/Dockerfile"
+  sudo docker build -q --pull=false --network none -t bakata-commerce-proxy:meta "$work" >/dev/null || die "no se pudo construir. No se cambio nada."
+  new=$(sudo docker image inspect -f '{{.Id}}' bakata-commerce-proxy:meta)
+  [ "$(sum_in "$new" /opt/commerce/gateway.py) $(sum_in "$new" /etc/commerce/squid.conf)" = "$new_g $new_s" ] || die "imagen inesperada. No se cambio nada."
+  sudo docker run --rm --network none --cap-add NET_ADMIN --entrypoint /usr/bin/python3 "$new" -c 'import sys,pwd; sys.path.insert(0,"/opt/commerce"); import gateway as g; g.nft(g.guard_script(pwd.getpwnam("proxy").pw_uid, pwd.getpwnam("unbound").pw_uid, pwd.getpwnam(g.MAIL_USER).pw_uid))' || die "las reglas de red no cargan. No se cambio nada."
+  sudo cp -p "$env_file" "$backup"
+  trap 'restore; rm -rf "$work"; echo "ALTO: interrumpido o fallo; volvi a la imagen anterior."' EXIT
+  sudo sed -i "s|^COMMERCE_IMAGE=.*|COMMERCE_IMAGE=$new|" "$env_file"
+  sudo systemctl restart bakata-commerce-proxy.service
+  healthy "$new" || exit 1
+  trap 'rm -rf "$work"' EXIT
+  sudo docker exec "$(sudo docker ps -qf name=bakata-commerce-proxy)" cat /run/commerce-health.json; echo
+  echo "ESTADO: Meta permitido y proxy sano. Para volver atras: metaproxy rollback" ;;
+rollback)
+  sudo test -f "$backup" || die "no hay copia anterior. No se cambio nada."
+  restore; echo "ESTADO: imagen anterior restaurada y proxy sano." ;;
+*) die "usa: metaproxy check, apply o rollback." ;;
+esac
+)
