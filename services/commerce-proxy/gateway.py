@@ -16,6 +16,7 @@ PROVIDERS = {
     "api.dropi.co.": "dropi",
     "api.mercadopago.com.": "mercadopago",
     "graph.facebook.com.": "whatsapp",
+    "lookaside.fbsbx.com.": "whatsapp_media",
 }
 HOSTS = tuple(PROVIDERS)
 # Raw TCP relay for SMTPS. No TLS termination: the client verifies the origin.

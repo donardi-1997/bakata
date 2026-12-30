@@ -4,8 +4,10 @@
 
 This independent namespace contains Squid, Unbound and nftables. It does not
 import Intelligence code, credentials, networks or rules. Only
-`CONNECT api.dropi.co:443` and `CONNECT api.mercadopago.com:443` with the
-`wordpress` proxy identity are allowed, each backed by its own expiring nft set.
+`CONNECT api.dropi.co:443`, `CONNECT api.mercadopago.com:443`,
+`CONNECT graph.facebook.com:443` and `CONNECT lookaside.fbsbx.com:443` (the
+files that WhatsApp customers send) with the `wordpress` proxy identity are
+allowed, each backed by its own expiring nft set. Only Dropi gates readiness.
 No public port is published. WordPress joins only the **internal** app network
 at `172.30.246.3`; the gateway is `.2`. Overlap checks are mandatory.
 
