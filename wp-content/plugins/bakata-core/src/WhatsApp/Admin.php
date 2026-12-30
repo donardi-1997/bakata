@@ -7,7 +7,7 @@ use Bakata\Core\Intelligence\AdminCharts;
 final class Admin
 {
     public const SLUG='bakata-bcc-inbox'; public const CAP='manage_woocommerce';
-    private const ACTIONS=['mode','assign','close','erase','settings','faq','tag','templates','reply','resolve','sync'];
+    private const ACTIONS=['mode','assign','close','erase','settings','faq','tag','templates','reply','resolve','sync','media'];
     private const NOTICES=[
         'campaign_created'=>['success','Borrador creado. Complétalo y mira cómo queda.'],
         'campaign_saved'=>['success','Borrador guardado.'],
@@ -194,6 +194,30 @@ final class Admin
         if(self::post('confirm_erase')!=='1')self::back('erase_unconfirmed',['view'=>'ajustes']);
         if($id>0)(new Privacy(self::store(),Config::fromWordPress()))->eraseContact($id,self::actor());
         self::back('erased',['view'=>'ajustes']);
+    }
+
+    // ---------------------------------------------------------------- Received files
+
+    /** Serves one stored file to someone who can open the panel. The request names a local message, nothing of Meta's. */
+    public static function media(): void
+    {
+        self::begin('media');$id=isset($_GET['id'])&&is_string($_GET['id'])?absint($_GET['id']):0;
+        $file=MediaLibrary::fromWordPress(self::store())->response($id,isset($_SERVER['HTTP_RANGE'])&&is_string($_SERVER['HTTP_RANGE'])?$_SERVER['HTTP_RANGE']:'');
+        if($file===null)wp_die('El archivo no está disponible.','',['response'=>404]);
+        while(ob_get_level()>0)ob_end_clean(); // nothing may be added around the bytes
+        self::stream($file);
+        exit;
+    }
+
+    /** @param array{status:int,headers:array<string,string>,path:string,offset:int,length:int} $file */
+    public static function stream(array $file): void
+    {
+        if(!headers_sent()){http_response_code($file['status']);foreach($file['headers'] as $name=>$value)header($name.': '.$value);}
+        $handle=$file['length']>0?fopen($file['path'],'rb'):false;
+        if($handle===false)return;
+        fseek($handle,$file['offset']);
+        for($left=$file['length'];$left>0&&!feof($handle);$left-=strlen($chunk)){$chunk=(string)fread($handle,min(65536,$left));echo $chunk;}
+        fclose($handle);
     }
 
     // ---------------------------------------------------------------- Configuration

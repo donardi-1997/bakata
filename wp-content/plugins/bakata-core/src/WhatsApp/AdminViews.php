@@ -197,7 +197,8 @@ final class AdminViews
             $in=$message['direction']==='in';$author=Presenter::author($message);$delivery=$in?null:Presenter::delivery($message['delivery'],$live);$draft=($message['delivery']['state']??'')==='draft';
             $kind=$in?'in':match((string)$message['author']){'agent'=>'ai','workflow','campaign'=>'auto',default=>'team'};
             $body=(string)$message['body']!==''?'<p class="bk-wa-message__body">'.esc_html((string)$message['body']).'</p>':'';
-            if($message['type']!=='text'&&$message['type']!=='template'&&$message['type']!=='button'&&$message['type']!=='interactive')$body='<p class="bk-wa-message__media">'.esc_html(Presenter::media((string)$message['type'])).'<span> · el panel todavía no muestra archivos</span></p>'.$body;
+            if($in&&in_array($message['type'],MediaLibrary::TYPES,true))$body=self::file($message).$body;
+            elseif($message['type']!=='text'&&$message['type']!=='template'&&$message['type']!=='button'&&$message['type']!=='interactive')$body='<p class="bk-wa-message__media">'.esc_html(Presenter::media((string)$message['type'])).'<span> · el panel todavía no muestra archivos</span></p>'.$body;
             $out.='<article class="bk-bcc-message bk-bcc-message--'.($in?'in':'out').' is-'.$kind.($draft?' is-draft':'').($previous===$kind.($draft?'d':'')?' is-next':'').'" data-id="'.(int)$message['id'].'">'
                 .'<p class="bk-wa-message__who'.($in?' screen-reader-text':'').'">'.($draft?self::icon('spark'):'').esc_html($draft?'Borrador de la IA · no enviado':$author).'</p>'.$body
                 .'<p class="bk-wa-message__foot"><time datetime="'.esc_attr(gmdate('c',$at)).'">'.esc_html($p->time($at)).'</time>'
@@ -206,6 +207,28 @@ final class AdminViews
             $previous=$kind.($draft?'d':'');
         }
         return $out;
+    }
+
+    /** A file the customer sent: shown, played or downloaded from the local copy, or why it cannot be. */
+    private static function file(array $message): string
+    {
+        $type=(string)$message['type'];$label='<p class="bk-wa-message__media">'.esc_html(Presenter::media($type)).'</p>';
+        if($message['media_status']!=='stored')return $label.'<p class="bk-wa-media__state">'.esc_html(match($message['media_status']){
+            'pending'=>(int)$message['media_attempts']>0?'Todavía no se ha podido descargar. Se vuelve a intentar solo.':'Descargando el archivo. Aparecerá aquí en un momento.',
+            'too_large'=>'El archivo pesa más de 16 MB y no se guardó.',
+            'no_space'=>'No se ha podido guardar: no hay espacio para más archivos.',
+            default=>'El archivo no está disponible.',
+        }).'</p>';
+        $url=esc_url(admin_url('admin-post.php?action=bakata_bcc_media&id='.(int)$message['id'].'&_wpnonce='.(function_exists('wp_create_nonce')?wp_create_nonce('bcc_media'):'')));
+        $inline=MediaLibrary::presentation($type,(string)$message['media_mime'])['inline'];
+        $name=['image'=>'imagen','audio'=>'audio','video'=>'video','document'=>'documento','sticker'=>'sticker'][$type];
+        $download='<a class="bk-wa-media__download" href="'.$url.'" download>Descargar '.$name.'</a>';
+        return $label.'<div class="bk-wa-media">'.match($inline?$type:''){
+            'image'=>'<a href="'.$url.'" target="_blank" rel="noopener"><img src="'.$url.'" alt="Imagen enviada por el cliente" loading="lazy"/></a>',
+            'audio'=>'<audio controls preload="none" src="'.$url.'"></audio>'.$download,
+            'video'=>'<video controls playsinline preload="metadata" src="'.$url.'"></video>'.$download,
+            default=>$download,
+        }.'</div>';
     }
 
     /** Only in human mode. The one-time token makes a double click the same message. */

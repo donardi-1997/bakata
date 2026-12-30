@@ -175,6 +175,27 @@ tienen un chat.
 `shipping_guide`, `_bakata_carrier` y `_bakata_shipping_stage` (`guide`, `transit`, `office`,
 `problem`, `delivered` o `returned`; `none` si aún no sale).
 
+## 2f. Archivos que envían los clientes
+
+- El worker copia imágenes, audios, videos, documentos y stickers **al recibirlos** (Meta solo los
+  entrega durante 7 días). La copia queda en `wp-content/bakata-private-media/` (carpetas 0700,
+  archivos 0600, nombres al azar, `.htaccess` que niega todo), nunca en `uploads/`. Sin
+  `BAKATA_BCC_ACCESS_TOKEN` no se descarga nada.
+- Se ven en Chats; el endpoint `admin-post.php?action=bakata_bcc_media` pide `manage_woocommerce`
+  y nonce, y solo recibe el número local del mensaje.
+- Límites: 16 MB por archivo, 1 GiB en total y siempre 3 GiB libres en el disco. El chat dice si
+  un archivo pesa demasiado, no hubo espacio o ya no está disponible. Los reintentos se reparten
+  en los 7 días; el interruptor de emergencia también detiene las descargas.
+- Se borran con el chat: la retención (`retention_days`) y el borrado de un cliente eliminan la
+  fila (`media_files`) y el archivo; la tarea diaria retira los archivos huérfanos.
+- No van en los respaldos (ver `docs/production.md`): después de restaurar, los chats dicen
+  «El archivo no está disponible». Las instantáneas de disco de Lightsail sí los incluyen.
+- Orden de despliegue: primero los pasos en el host (imagen del proxy que permite
+  `lookaside.fbsbx.com` y script de respaldo que excluye la carpeta) y después la versión. La
+  migración (esquema 3) solo agrega una tabla; una versión anterior la ignora, **pero no borra
+  los archivos** al aplicar retención o borrar un cliente.
+- Los mensajes recibidos antes de esta versión no se copian.
+
 ## 3. Incidentes frecuentes
 
 ### Meta no valida la URL del webhook

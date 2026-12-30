@@ -22,8 +22,10 @@ final class WpHttpTransport implements HttpTransport
 {
     public function request(string $method, string $url, array $headers, ?string $body, int $timeout): HttpResponse
     {
+        // Only Meta's media host answers with a whole file; one byte over the limit lets the caller see it was too big.
+        $limit = parse_url($url, PHP_URL_HOST) === 'lookaside.fbsbx.com' ? 16 * 1024 * 1024 + 1 : 6 * 1024 * 1024;
         $response = wp_remote_request($url, ['method' => $method, 'headers' => $headers, 'body' => $body,
-            'timeout' => $timeout, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => 6 * 1024 * 1024]);
+            'timeout' => $timeout, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => $limit]);
         if (is_wp_error($response)) {
             throw new TransportException('HTTP transport failure: ' . $response->get_error_code());
         }
@@ -150,7 +152,9 @@ final class CloudApi implements MediaSource
         if (preg_match('/\A\d{5,30}\z/', $mediaId) !== 1) {
             throw new \InvalidArgumentException('Invalid media id.');
         }
-        $data = $this->call('GET', $mediaId);
+        $phone = (string) $this->config->get('phone_number_id');
+        // Naming the number limits the answer to files that this number received.
+        $data = $this->call('GET', $mediaId . ($phone === '' ? '' : '?phone_number_id=' . rawurlencode($phone)));
         return ['url' => (string) ($data['url'] ?? ''), 'mime_type' => (string) ($data['mime_type'] ?? ''),
             'sha256' => (string) ($data['sha256'] ?? ''), 'file_size' => (int) ($data['file_size'] ?? 0)];
     }

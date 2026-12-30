@@ -8,6 +8,7 @@ namespace Bakata\Core\WhatsApp;
  *
  * - Overlapping passes are prevented by an owner-fenced lease that outlives any single job
  *   (LEASE_SECONDS > Store::LOCK_SECONDS) and is released only by the pass that took it.
+ * - Files customers sent are copied after the inbox, sequentially, see MediaLibrary.
  * - Jobs are claimed one at a time; each queue has its own share of BUDGET_SECONDS (the inbox stops at half, the
  *   automations at three quarters, the outbox at the full budget and always processes at least one job), so none can starve another and
  *   a pass finishes well inside its lease without ever pre-claiming rows it cannot reach.
@@ -31,6 +32,8 @@ final class Worker
         private Clock $clock,
         private ?WorkflowEngine $workflows=null,
         private ?Marketing $campaigns=null,
+        private ?MediaLibrary $media=null,
+        private ?MediaSource $mediaSource=null,
     ) {}
 
     /** @return array<string,mixed> */
@@ -43,7 +46,7 @@ final class Worker
             return ['skipped'=>'error','errors'=>[get_class($e)]];
         }
         if($lease===null)return ['skipped'=>'lease'];
-        $result=['recovered'=>null,'inbox'=>0,'inbox_failed'=>0,'workflows'=>null,'outbox'=>null,'errors'=>[]];
+        $result=['recovered'=>null,'inbox'=>0,'inbox_failed'=>0,'media'=>null,'workflows'=>null,'outbox'=>null,'errors'=>[]];
         try{
             $start=$this->clock->now();
             $inboxDeadline=$start+intdiv(self::BUDGET_SECONDS,2);
@@ -59,6 +62,15 @@ final class Worker
                 if($jobs===[])break;
                 $this->inbound->processOne($jobs[0])?$result['inbox']++:$result['inbox_failed']++;
             }
+            // Received files, one at a time and outside the inbox job, whose retry would replay automations. No new file
+            // starts past half of the budget. Without a source (no access token) no attempt is spent.
+            try{
+                $this->media?->expire();
+                if($this->media!==null&&$this->mediaSource!==null)for($i=0;$i<$limit&&$this->clock->now()<$inboxDeadline&&$keepLease();$i++){
+                    $outcome=$this->media->fetch($this->mediaSource);if($outcome===null)break;
+                    $result['media'][$outcome]=($result['media'][$outcome]??0)+1;
+                }
+            }catch(\Throwable $e){$result['errors'][]='media:'.get_class($e);}
             // Before the outbox, so an answer queued by an automation leaves in this same pass. A fault here never stops the outbox.
             try{if($this->workflows!==null)$result['workflows']=$this->workflows->tick($limit,$start+intdiv(self::BUDGET_SECONDS*3,4),$keepLease);}
             catch(\Throwable $e){$result['errors'][]='workflows:'.get_class($e);}
