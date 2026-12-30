@@ -71,7 +71,8 @@ final class Runtime
     public static function worker(Store $store,Config $config,Policy $policy,Clock $clock,?Dispatcher $dispatcher=null,?WorkflowEngine $workflows=null): Worker
     {
         $workflows??=self::workflows($store,$config,$policy);
-        return new Worker($store,self::inboundProcessor($store,$config,$policy,$workflows),$dispatcher,$clock,$workflows,self::campaigns($store,$config,$policy));
+        return new Worker($store,self::inboundProcessor($store,$config,$policy,$workflows),$dispatcher,$clock,$workflows,self::campaigns($store,$config,$policy),
+            MediaLibrary::fromWordPress($store),$config->hasSecret('ACCESS_TOKEN')?new CloudApi($config,new WpHttpTransport()):null);
     }
 
     public static function campaigns(Store $store,Config $config,Policy $policy): Marketing

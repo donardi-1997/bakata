@@ -108,7 +108,7 @@ final class Presenter
         return match((string)$message['author']){'agent'=>'IA','workflow'=>'Automatización','campaign'=>'Campaña','human'=>$operator??'Equipo',default=>'Bakatá'};
     }
 
-    /** Files are not stored, so the panel can only say what arrived. */
+    /** What arrived, in a word; the files themselves are rendered by AdminViews. */
     public static function media(string $type): string
     {
         return ['image'=>'Imagen','audio'=>'Audio','video'=>'Video','document'=>'Documento','sticker'=>'Sticker','location'=>'Ubicación','contacts'=>'Contacto compartido','reaction'=>'Reacción',

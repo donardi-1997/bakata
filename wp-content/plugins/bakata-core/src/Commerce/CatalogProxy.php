@@ -18,6 +18,12 @@ final class CatalogProxy
     // other reviewed endpoint keeps the 512 KiB cap above.
     private const MAX_PRODUCTS_INDEX_RESPONSE_BODY = 33554432;
     private const PRODUCTS_INDEX_PATH = '/integrations/products/index';
+    // Incoming WhatsApp files live on this exact host. Only it gets the file
+    // size cap and the longer timeout.
+    private const MEDIA_HOST = 'lookaside.fbsbx.com';
+    private const MAX_MEDIA_RESPONSE_BODY = 16777216;
+    private const TIMEOUT = 20;
+    private const MEDIA_TIMEOUT = 30;
     private const MAX_RESPONSE_HEADERS = 65536;
     private const MAX_HEADER_VALUE = 8192;
     private const MAX_CA_BYTES = 1048576;
@@ -27,7 +33,7 @@ final class CatalogProxy
     private const MERCADO_PAGO_HEADERS = ['accept', 'authorization', 'content-type',
         'x-platform-id', 'x-product-id', 'x-integrator-id'];
     private const GRAPH_HEADERS = ['authorization', 'content-type'];
-    private const PROVIDER_HOSTS = ['api.dropi.co', 'api.mercadopago.com', 'graph.facebook.com'];
+    private const PROVIDER_HOSTS = ['api.dropi.co', 'api.mercadopago.com', 'graph.facebook.com', self::MEDIA_HOST];
 
     public static function register(): void
     {
@@ -114,12 +120,20 @@ final class CatalogProxy
         if ($host === 'graph.facebook.com') {
             return self::graphAllowed($method, $path, $query);
         }
+        if ($host === self::MEDIA_HOST) {
+            // A signed, short-lived file address that Meta returns; path and
+            // query are Meta's. Reading only, and only once WhatsApp is set up.
+            return $method === 'GET' && class_exists(\Bakata\Core\WhatsApp\Config::class)
+                && (string) \Bakata\Core\WhatsApp\Config::fromWordPress()->get('phone_number_id') !== '';
+        }
         return false;
     }
 
     /**
      * WhatsApp Cloud API: only the calls the plugin makes, for the configured
-     * phone number and business account. Media and account changes stay denied.
+     * phone number and business account. Of media only the metadata read of a
+     * file received by that number; uploads, deletes and account changes stay
+     * denied.
      *
      * This is the only route limit: the gateway authorizes the CONNECT host and
      * cannot see inside the TLS tunnel, as with Dropi and Mercado Pago. Code that
@@ -141,6 +155,12 @@ final class CatalogProxy
             }
             if ($method === 'GET' && $path === $version . $phone
                 && $query === 'fields=whatsapp_business_manager_messaging_limit') {
+                return true;
+            }
+            if ($method === 'GET' && $query === 'phone_number_id=' . $phone
+                && str_starts_with($path, $version)
+                && preg_match('/\A[0-9]{5,30}\z/D', substr($path, strlen($version))) === 1
+                && !in_array(substr($path, strlen($version)), [$phone, $waba], true)) {
                 return true;
             }
         }
@@ -189,6 +209,7 @@ final class CatalogProxy
             'api.dropi.co' => 'dropi',
             'api.mercadopago.com' => 'mercadopago',
             'graph.facebook.com' => 'meta',
+            self::MEDIA_HOST => 'meta-media',
             default => null,
         } : null;
         if ($provider === null) {
@@ -209,7 +230,7 @@ final class CatalogProxy
         if (!self::allowed($url, $method)
             // WhatsApp is sent from WP-Cron, with no user: its exact routes and
             // the access token the caller must hold are the control.
-            || ($provider !== 'meta' && !current_user_can('manage_woocommerce') && !self::buyerFlowAllowed($url, $method))
+            || (!str_starts_with($provider, 'meta') && !current_user_can('manage_woocommerce') && !self::buyerFlowAllowed($url, $method))
             || (!function_exists('curl_init') && !function_exists(__NAMESPACE__ . '\\curl_init'))
             || !defined('CURLPROXY_HTTPS')) {
             return $denied();
@@ -220,6 +241,10 @@ final class CatalogProxy
         }
         $headers = self::requestHeaders($args['headers'] ?? [], $provider);
         if ($headers === null) {
+            return $denied();
+        }
+        // The media host answers only the holder of the access token.
+        if ($provider === 'meta-media' && preg_grep('/\AAuthorization: Bearer ./i', $headers) === []) {
             return $denied();
         }
         $body = $args['body'] ?? '';
@@ -302,6 +327,7 @@ final class CatalogProxy
             'dropi' => self::DROPI_HEADERS,
             'mercadopago' => self::MERCADO_PAGO_HEADERS,
             'meta' => self::GRAPH_HEADERS,
+            'meta-media' => ['authorization'],
         };
         if (!is_iterable($input)) {
             return null;
@@ -400,6 +426,9 @@ final class CatalogProxy
 
     private static function responseBodyLimit(string $url, string $method): int
     {
+        if (parse_url($url, PHP_URL_HOST) === self::MEDIA_HOST) {
+            return self::MAX_MEDIA_RESPONSE_BODY;
+        }
         if (strtoupper($method) !== 'POST') {
             return self::MAX_RESPONSE_BODY;
         }
@@ -519,7 +548,7 @@ final class CatalogProxy
                 CURLOPT_FOLLOWLOCATION => false,
                 CURLOPT_MAXREDIRS => 0,
                 CURLOPT_CONNECTTIMEOUT => 5,
-                CURLOPT_TIMEOUT => 20,
+                CURLOPT_TIMEOUT => parse_url($url, PHP_URL_HOST) === self::MEDIA_HOST ? self::MEDIA_TIMEOUT : self::TIMEOUT,
                 CURLOPT_CUSTOMREQUEST => $method,
                 CURLOPT_HTTPHEADER => $headers,
                 CURLOPT_USERAGENT => $userAgent,
@@ -557,6 +586,11 @@ final class CatalogProxy
             if (curl_exec($handle) === false) {
                 if ($responseOverflow) {
                     self::logTransportMetrics($url, $handle, strlen($responseBody), $maxResponseBody, true);
+                    // A file over the limit is told apart, so it is not asked for again.
+                    if (parse_url($url, PHP_URL_HOST) === self::MEDIA_HOST
+                        && (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE) === 200) {
+                        return new \WP_Error('commerce_proxy_media_too_large', 'Media file over the size limit.');
+                    }
                 }
                 return new \WP_Error('commerce_proxy_transport', 'Commercial TLS transport failed.');
             }

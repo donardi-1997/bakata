@@ -197,7 +197,8 @@ final class AdminViews
             $in=$message['direction']==='in';$author=Presenter::author($message);$delivery=$in?null:Presenter::delivery($message['delivery'],$live);$draft=($message['delivery']['state']??'')==='draft';
             $kind=$in?'in':match((string)$message['author']){'agent'=>'ai','workflow','campaign'=>'auto',default=>'team'};
             $body=(string)$message['body']!==''?'<p class="bk-wa-message__body">'.esc_html((string)$message['body']).'</p>':'';
-            if($message['type']!=='text'&&$message['type']!=='template'&&$message['type']!=='button'&&$message['type']!=='interactive')$body='<p class="bk-wa-message__media">'.esc_html(Presenter::media((string)$message['type'])).'<span> · el panel todavía no muestra archivos</span></p>'.$body;
+            if($in&&in_array($message['type'],MediaLibrary::TYPES,true))$body=self::file($message).$body;
+            elseif($message['type']!=='text'&&$message['type']!=='template'&&$message['type']!=='button'&&$message['type']!=='interactive')$body='<p class="bk-wa-message__media">'.esc_html(Presenter::media((string)$message['type'])).'<span> · el panel todavía no muestra archivos</span></p>'.$body;
             $out.='<article class="bk-bcc-message bk-bcc-message--'.($in?'in':'out').' is-'.$kind.($draft?' is-draft':'').($previous===$kind.($draft?'d':'')?' is-next':'').'" data-id="'.(int)$message['id'].'">'
                 .'<p class="bk-wa-message__who'.($in?' screen-reader-text':'').'">'.($draft?self::icon('spark'):'').esc_html($draft?'Borrador de la IA · no enviado':$author).'</p>'.$body
                 .'<p class="bk-wa-message__foot"><time datetime="'.esc_attr(gmdate('c',$at)).'">'.esc_html($p->time($at)).'</time>'
@@ -206,6 +207,28 @@ final class AdminViews
             $previous=$kind.($draft?'d':'');
         }
         return $out;
+    }
+
+    /** A file the customer sent: shown, played or downloaded from the local copy, or why it cannot be. */
+    private static function file(array $message): string
+    {
+        $type=(string)$message['type'];$label='<p class="bk-wa-message__media">'.esc_html(Presenter::media($type)).'</p>';
+        if($message['media_status']!=='stored')return $label.'<p class="bk-wa-media__state">'.esc_html(match($message['media_status']){
+            'pending'=>(int)$message['media_attempts']>0?'Todavía no se ha podido descargar. Se vuelve a intentar solo.':'Descargando el archivo. Aparecerá aquí en un momento.',
+            'too_large'=>'El archivo pesa más de 16 MB y no se guardó.',
+            'no_space'=>'No se ha podido guardar: no hay espacio para más archivos.',
+            default=>'El archivo no está disponible.',
+        }).'</p>';
+        $url=esc_url(admin_url('admin-post.php?action=bakata_bcc_media&id='.(int)$message['id'].'&_wpnonce='.(function_exists('wp_create_nonce')?wp_create_nonce('bcc_media'):'')));
+        $inline=MediaLibrary::presentation($type,(string)$message['media_mime'])['inline'];
+        $name=['image'=>'imagen','audio'=>'audio','video'=>'video','document'=>'documento','sticker'=>'sticker'][$type];
+        $download='<a class="bk-wa-media__download" href="'.$url.'" download>Descargar '.$name.'</a>';
+        return $label.'<div class="bk-wa-media">'.match($inline?$type:''){
+            'image'=>'<a href="'.$url.'" target="_blank" rel="noopener"><img src="'.$url.'" alt="Imagen enviada por el cliente" loading="lazy"/></a>',
+            'audio'=>'<audio controls preload="none" src="'.$url.'"></audio>'.$download,
+            'video'=>'<video controls playsinline preload="metadata" src="'.$url.'"></video>'.$download,
+            default=>$download,
+        }.'</div>';
     }
 
     /** Only in human mode. The one-time token makes a double click the same message. */
@@ -356,7 +379,7 @@ final class AdminViews
             .$field('Días entre mensajes publicitarios al mismo cliente',$input('number','marketing_per_contact_days',$config->get('marketing_per_contact_days'),' min="1" max="90"'),'La Ley 2300 de 2023 permite uno por día como máximo.').'</fieldset>'
             .'<fieldset><legend>Permiso para enviar ofertas</legend><input type="hidden" name="ask_permission" value="0"/><label class="bk-wa-check"><input type="checkbox" name="ask_permission" value="1"'.($config->get('ask_permission')===true?' checked':'').'/> <span>Preguntar a los clientes si quieren recibir ofertas por WhatsApp</span></label><p class="bk-wa-note">'.esc_html(OptIn::status()).'</p></fieldset>'
             .'<fieldset><legend>Datos de Meta</legend>'.$field('Identificador del número (Phone number ID)',$input('text','phone_number_id',$config->get('phone_number_id'),' inputmode="numeric" pattern="[0-9]*"')).$field('Identificador de la cuenta (WABA ID)',$input('text','waba_id',$config->get('waba_id'),' inputmode="numeric" pattern="[0-9]*"')).'</fieldset>'
-            .'<fieldset><legend>Privacidad</legend>'.$field('Guardar los mensajes durante, en días',$input('number','retention_days',$config->get('retention_days'),' min="30" max="1825"'),'Después se borran solos.').'</fieldset>'
+            .'<fieldset><legend>Privacidad</legend>'.$field('Guardar los mensajes durante, en días',$input('number','retention_days',$config->get('retention_days'),' min="30" max="1825"'),'Después se borran solos. Los archivos que envían los clientes se borran a más tardar a los 180 días.').'</fieldset>'
             .'<div class="bk-wa-savebar">'.self::button('Guardar ajustes','button button-primary').'<span class="bk-wa-note">El envío real, las campañas y la IA externa no se encienden desde aquí.</span></div></form>'
             .'<section class="bk-card" id="bk-bcc-privacy"><h2>Borrar los datos de un cliente</h2><p class="bk-muted">Lo más seguro es hacerlo desde su chat, donde ves de quién se trata. Si llega una solicitud formal, usa Herramientas → Borrar datos personales de WordPress.</p><details class="bk-wa-danger"><summary>Borrar por número de contacto</summary>'.self::erase(0,'').'</details></section></div>';
     }

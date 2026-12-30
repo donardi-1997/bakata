@@ -31,7 +31,8 @@ class RelayContractTests(unittest.TestCase):
         self.assertEqual(gateway.MAIL_HOST, "mail.spacemail.com.")
         self.assertEqual((gateway.MAIL_PORT, gateway.MAIL_CLIENT, gateway.MAIL_BIND),
                          (465, "172.30.246.3", ("172.30.246.2", 465)))
-        self.assertEqual(set(gateway.HOSTS), {"api.dropi.co.", "api.mercadopago.com.", "graph.facebook.com."})
+        self.assertEqual(set(gateway.HOSTS), {"api.dropi.co.", "api.mercadopago.com.",
+                                              "graph.facebook.com.", "lookaside.fbsbx.com."})
         self.assertNotIn(gateway.MAIL_HOST, gateway.PROVIDERS)
         self.assertEqual(gateway.ALL_HOSTS, gateway.HOSTS + (gateway.MAIL_HOST,))
 

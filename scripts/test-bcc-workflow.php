@@ -75,11 +75,11 @@ $any=['trigger.message',[]];
 
 // 1. The new tables arrive as an append-only migration that keeps existing data.
 $db=PdoDb::memory();$migrator=new Migrator($db);$migrator->migrate();
-wf(Schema::VERSION===2&&$migrator->version()===2,'schema version 2');
+wf(Schema::VERSION===3&&$migrator->version()===3,'schema version 3');
 $db->exec('DROP TABLE '.$db->table('workflows'));$db->exec('DROP TABLE '.$db->table('workflow_runs'));
 $db->insert('contacts',['bsuid'=>'CO.old','created_at'=>1,'updated_at'=>1]);
 $db->exec('UPDATE '.$db->table('meta').' SET v=? WHERE k=?',['1','schema_version']);
-wf($migrator->migrate()===2&&$db->one('SELECT bsuid FROM '.$db->table('contacts'))['bsuid']==='CO.old'&&$db->all('SELECT * FROM '.$db->table('workflow_runs'))===[],'version 1 upgrades and keeps its data');
+wf($migrator->migrate()===Schema::VERSION&&$db->one('SELECT bsuid FROM '.$db->table('contacts'))['bsuid']==='CO.old'&&$db->all('SELECT * FROM '.$db->table('workflow_runs'))===[],'version 1 upgrades and keeps its data');
 
 // 2. Graph rules.
 $clean=WorkflowGraph::sanitize(['nodes'=>[['id'=>'a','type'=>'trigger.message','x'=>'12','y'=>-5,'config'=>['words'=>'  envío , demora ','evil'=>1]],['id'=>'b','type'=>'action.reply','config'=>['text'=>"Hola\x07"]],['id'=>'c','type'=>'no.such'],['id'=>'../x','type'=>'action.close'],'junk'],
