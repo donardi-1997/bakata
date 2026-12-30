@@ -19,22 +19,29 @@ healthy(){ # image id
   done
   return 1
 }
-restore(){
-  sudo cp -p "$backup" "$env_file"
+restore(){ # only the image line: other settings may have changed since apply
+  prev=$(sudo sed -n 's/^COMMERCE_IMAGE=//p' "$backup")
+  [ -n "$prev" ] || die "la copia anterior no tiene imagen. Avisa ya."
+  sudo sed -i "s|^COMMERCE_IMAGE=.*|COMMERCE_IMAGE=$prev|" "$env_file"
   sudo systemctl restart bakata-commerce-proxy.service
   healthy "$(image)" || die "se restauro la imagen anterior pero el proxy NO esta sano. Avisa ya."
 }
 exec 9>/tmp/metaproxy.lock; flock -n 9 || die "ya hay otra ejecucion."
 action=${1:-}
+# Rollback never needs the image it replaces to be runnable.
+if [ "$action" = rollback ]; then
+  sudo test -f "$backup" || die "no hay copia anterior. No se cambio nada."
+  restore; echo "ESTADO: imagen anterior restaurada y proxy sano."; exit 0
+fi
 current=$(image); [ -n "$current" ] || die "no encuentro la imagen configurada."
 g=$(sum_in "$current" /opt/commerce/gateway.py); s=$(sum_in "$current" /etc/commerce/squid.conf)
 case $action in
 check)
-  if [ "$g $s" = "$new_g $new_s" ]; then echo "ESTADO: Meta YA esta permitido."
+  if [ "$g $s" = "$new_g $new_s" ]; then healthy "$current" || die "Meta esta configurado pero el proxy no esta sano."; echo "ESTADO: Meta YA esta permitido."
   elif [ "$g $s" = "$old_g $old_s" ]; then healthy "$current" || die "el proxy no esta sano."; echo "ESTADO: listo para aplicar (Meta todavia no permitido)."
   else die "los archivos del proxy no son los esperados. No se cambio nada."; fi ;;
 apply)
-  if [ "$g $s" = "$new_g $new_s" ]; then echo "ESTADO: Meta ya estaba permitido."; exit 0; fi
+  if [ "$g $s" = "$new_g $new_s" ]; then healthy "$current" || die "Meta esta configurado pero el proxy no esta sano."; echo "ESTADO: Meta ya estaba permitido."; exit 0; fi
   [ "$g $s" = "$old_g $old_s" ] || die "archivos inesperados. No se cambio nada."
   healthy "$current" || die "el proxy no esta sano. No se cambio nada."
   work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
@@ -57,9 +64,6 @@ apply)
   trap 'rm -rf "$work"' EXIT
   sudo docker exec "$(sudo docker ps -qf name=bakata-commerce-proxy)" cat /run/commerce-health.json; echo
   echo "ESTADO: Meta permitido y proxy sano. Para volver atras: metaproxy rollback" ;;
-rollback)
-  sudo test -f "$backup" || die "no hay copia anterior. No se cambio nada."
-  restore; echo "ESTADO: imagen anterior restaurada y proxy sano." ;;
 *) die "usa: metaproxy check, apply o rollback." ;;
 esac
 )

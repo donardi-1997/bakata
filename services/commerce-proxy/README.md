@@ -9,6 +9,16 @@ import Intelligence code, credentials, networks or rules. Only
 No public port is published. WordPress joins only the **internal** app network
 at `172.30.246.3`; the gateway is `.2`. Overlap checks are mandatory.
 
+## What the gateway does and does not limit
+
+The gateway authorizes the `CONNECT` destination (exact host, port 443, the
+WordPress credential). It does not see methods or paths inside the TLS tunnel.
+Route limits (Dropi, Mercado Pago and the WhatsApp Graph calls for the configured
+phone number and business account) are enforced by `CatalogProxy` in WordPress.
+A compromised WordPress holding the proxy credential could reach other routes of
+an allowed host, with whatever token it has. Accepted by the owner for
+`graph.facebook.com`, as for the other providers.
+
 ## Build and safety
 
 ```sh

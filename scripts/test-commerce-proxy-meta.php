@@ -5,7 +5,7 @@
 declare(strict_types=1);
 
 namespace Bakata\Core\Commerce {
-    function curl_init(string $url) { ++$GLOBALS['inits']; return new \stdClass(); }
+    function curl_init(string $url) { ++$GLOBALS['inits']; $GLOBALS['last'] = $url; return new \stdClass(); }
     function curl_setopt_array($h, array $o): bool { $GLOBALS['opts'] = $o; return true; }
     function curl_setopt($h, int $k, $v): bool { return true; }
     function curl_exec($h) { ($GLOBALS['opts'][CURLOPT_WRITEFUNCTION])($h, '{"messages":[{"id":"wamid.x"}]}'); return true; }
@@ -71,6 +71,8 @@ $allowed = [['POST', $send], ['GET', "$G/v24.0/11111?fields=whatsapp_business_ma
 foreach ($allowed as [$method, $url]) {
     $result = $run($method, $url, $headers, $method === 'POST' ? '{}' : '');
     ck(is_array($result) && $result['response']['code'] === 200 && $GLOBALS['inits'] === 1, "expected response: $method $url");
+    ck($GLOBALS['last'] === $url && $GLOBALS['opts'][CURLOPT_PROXY] === 'https://bakata-commerce-proxy:8443'
+        && $GLOBALS['opts'][CURLOPT_PROXYTYPE] === CURLPROXY_HTTPS, "not through the commerce proxy: $url");
 }
 $o = $GLOBALS['opts'];
 ck($o[CURLOPT_SSL_VERIFYPEER] === true && $o[CURLOPT_SSL_VERIFYHOST] === 2
