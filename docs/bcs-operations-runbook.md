@@ -178,8 +178,8 @@ tienen un chat.
 ## 2f. Archivos que envían los clientes
 
 **Dos ciclos, ningún cruce.** El worker de `bakata_bcc_worker` procesa el inbox, los envíos y las
-automatizaciones; al procesar el mensaje deja la fila de `media_files`, pero ya **no descarga
-archivos**. Una entrada CLI aparte, `wp-content/plugins/bakata-core/bin/bcc-media.php`, carga
+automatizaciones; al procesar el mensaje deja la fila de `media_files`, pero ya **no crea la
+copia privada de Chats**. Una entrada CLI aparte, `wp-content/plugins/bakata-core/bin/bcc-media.php`, carga
 WordPress y llama a `Runtime::runMedia()` para hacer un pase de `MediaLibrary::run()`. La unidad
 candidata `bakata-bcc-media.timer` la ejecuta cada minuto dentro del contenedor. No hay endpoint
 público ni WP-Cron. Antes de cargar WordPress, la entrada rechaza con código 78 si quien invoca PHP
@@ -273,8 +273,10 @@ un timeout real; el día 6 y las diez consultas son una simulación, no una gara
 - El webhook solo guarda eventos firmados. Quien los procesa es el hook
   `bakata_bcc_worker` (cada minuto): recupera locks vencidos, procesa el inbox
   (mensajes, estados de entrega, estados de plantilla) y, solo si todos los gates
-  de envío en vivo están abiertos, despacha el outbox. No descarga adjuntos:
-  estos esperan al pase independiente de medios de la sección 2f.
+  de envío en vivo están abiertos, despacha el outbox. No crea la copia privada de Chats:
+  esa espera al pase independiente de medios de la sección 2f. Si `ai_external` y `media_ai`
+  están activos, el inbox sí puede descargar un archivo para analizarlo con IA; esa ruta no
+  guarda la copia privada ni cambia la cola de `media_files`.
 - WP-Cron solo corre con tráfico: en producción desactivá `wp-cron` por visita y
   programá un cron del sistema (`wp cron event run bakata_bcc_worker`, cada minuto).
 - Un pase en curso mantiene un lease con dueño de 150 s (`worker:lease`, mayor que el lock de 120 s por fila); si otro pase llega
