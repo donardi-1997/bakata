@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 namespace Bakata\Core\WhatsApp;
+require_once __DIR__.'/Media.php'; // erasure and retention also remove the stored files
 
 interface OrderGateway
 {
@@ -343,10 +344,11 @@ final class IntelligenceProjection
 
 final class Privacy
 {
-    public function __construct(private Store $store,private Config $config){}
+    private MediaLibrary $media;
+    public function __construct(private Store $store,private Config $config,?MediaLibrary $media=null){$this->media=$media??MediaLibrary::fromWordPress($store);}
     public function purge(int $before): int
     { $n=0;foreach(['messages'=>'created_at','inbox'=>'created_at','outbox'=>'created_at','carts'=>'updated_at','order_events'=>'created_at','attributions'=>'created_at','audit'=>'at'] as $t=>$column) $n += $this->store->db->exec('DELETE FROM '.$this->store->db->table($t).' WHERE '.$column.'<?',[$before]);
-      $n+=$this->store->db->exec('DELETE FROM '.$this->store->db->table('workflow_runs').' WHERE updated_at<? AND status IN (?,?,?)',[$before,'done','failed','cancelled']);return $n+$this->purgeMeta($before); }
+      $n+=$this->store->db->exec('DELETE FROM '.$this->store->db->table('workflow_runs').' WHERE updated_at<? AND status IN (?,?,?)',[$before,'done','failed','cancelled']);$n+=$this->purgeMeta($before);$this->media->sweep();return $n; }
     /**
      * The meta table has no timestamp column: expiry lives inside each value. Satisfaction scores and
      * pending surveys older than the cutoff and expired AI cache entries are removed; other keys are kept.
@@ -367,7 +369,8 @@ final class Privacy
     public function eraseContact(int $id,string $actor): int
     {
         $c=$this->store->contactById($id);if(!$c)return 0;
-        return $this->store->db->transaction(function()use($id,$actor,$c):int{
+        $files=[];
+        $erased=$this->store->db->transaction(function()use($id,$actor,$c,&$files):int{
             // Lock order matches inbox processing (inbox row first, then contact/conversation/messages): the
             // opposite order produced MySQL deadlocks between an erasure and a worker handling the same contact.
             // Inbox payloads carry no contact_id: match the exact stored BSUID or phone hash, never a substring.
@@ -385,11 +388,14 @@ final class Privacy
             foreach($conversationIds as $conversationId)foreach(['csat_score:','csat_request:'] as $prefix)$this->store->db->exec('DELETE FROM '.$this->store->db->table('meta').' WHERE k=?',[$prefix.(int)$conversationId]);
             $subjects=array_values(array_filter([(string)($c['phone_hash']??''),(string)($c['bsuid']??'')]));$n=$this->store->db->exec('DELETE FROM '.$this->store->db->table('messages').' WHERE contact_id=?',[$id]);
             foreach($subjects as $subject)$this->store->db->exec('DELETE FROM '.$this->store->db->table('suppression').' WHERE subject=?',[$subject]);
-            foreach(['conversations','consents','outbox','attributions','order_events','workflow_runs'] as $table)$this->store->db->exec('DELETE FROM '.$this->store->db->table($table).' WHERE contact_id=?',[$id]);
+            $files=array_map('strval',array_column($this->store->db->all('SELECT file FROM '.$this->store->db->table('media_files').' WHERE contact_id=?',[$id]),'file'));
+            foreach(['media_files','conversations','consents','outbox','attributions','order_events','workflow_runs'] as $table)$this->store->db->exec('DELETE FROM '.$this->store->db->table($table).' WHERE contact_id=?',[$id]);
             $this->store->db->exec('UPDATE '.$this->store->db->table('carts').' SET contact_id=NULL,wp_user_id=NULL,updated_at=? WHERE contact_id=?',[time(),$id]);
             $this->store->db->update('contacts',['bsuid'=>null,'phone_hash'=>null,'phone_enc'=>null,'phone_last4'=>null,'name'=>null,'username'=>null,'wp_user_id'=>null,'updated_at'=>time()],['id'=>$id]);
             $this->store->audit($actor,'contact.erase','contact',(string)$id,['records_redacted'=>true]);return $n;
         });
+        $this->media->remove($files); // only once the rows are really gone
+        return $erased;
     }
     public function exportContact(int $id): array
     { $c=$this->store->contactById($id);if(!$c)return [];$c['phone_enc']=null;$c['phone_hash']=null;$c['phone_last4']=null;return ['contact'=>$c,'conversations'=>$this->store->db->all('SELECT id,status,mode,unread,last_message_at FROM '.$this->store->db->table('conversations').' WHERE contact_id=?',[$id]),'messages'=>$this->store->db->all('SELECT id,conversation_id,direction,type,body,status,created_at FROM '.$this->store->db->table('messages').' WHERE contact_id=? ORDER BY id',[$id]),'consents'=>$this->store->db->all('SELECT purpose,granted,source,created_at FROM '.$this->store->db->table('consents').' WHERE contact_id=? ORDER BY id',[$id])]; }
