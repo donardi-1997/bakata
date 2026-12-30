@@ -128,6 +128,11 @@ body:has(.bk-bcc-app.is-bandeja) #wpfooter { display: none; }
 .bk-wa-message__body { font-size: .9375rem !important; line-height: 1.45 !important; white-space: pre-wrap; }
 .bk-wa-message__media { color: var(--bk-text); font-style: italic; }
 .bk-wa-message__media span { color: var(--bk-muted); }
+.bk-wa-media { display: flex; flex-direction: column; align-items: flex-start; gap: .25rem; margin: .3rem 0; }
+/* A fixed box: the chat does not jump while pictures and videos arrive. */
+.bk-wa-media img, .bk-wa-media video { display: block; width: 18rem; max-width: 100%; height: 13rem; object-fit: contain; border-radius: 6px; background: var(--bk-border); }
+.bk-wa-media audio { width: 18rem; max-width: 100%; }
+.bk-bcc-app .bk-wa-media__state { color: var(--bk-muted); font-size: .875rem; }
 .bk-bcc-app .bk-wa-message__foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .1rem .6rem; margin-top: .1rem; color: var(--bk-muted); font-size: .75rem; line-height: 1.5; }
 .bk-wa-state { display: inline-flex; align-items: center; gap: .25rem; }
 .bk-wa-state.is-success { color: var(--bk-success); }

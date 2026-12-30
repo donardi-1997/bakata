@@ -182,19 +182,24 @@ tienen un chat.
   archivos 0600, nombres al azar, `.htaccess` que niega todo), nunca en `uploads/`. Sin
   `BAKATA_BCC_ACCESS_TOKEN` no se descarga nada.
 - Si la carpeta o un archivo se reemplaza por un enlace simbólico, el plugin no lee, escribe ni
-  borra a través de él. Lo que quede al otro lado se revisa a mano.
+  borra a través de él: el chat dice que el archivo no está disponible y lo que quede al otro lado
+  se revisa a mano.
 - Las descargas van al final de cada pase del worker, después de envíos y automatizaciones, y
   normalmente solo empiezan en sus primeros 10 s. Un archivo que lleva más de 1 hora esperando su
   turno (por ejemplo, durante una campaña) se intenta igual, uno por pase, para que no venza el
   plazo de 7 días de Meta. Ese pase puede pasar de 60 s (hasta unos 50 s más) y atrasar un minuto
   el siguiente.
-- Límites: 16 MB por archivo, 1 GiB en total y siempre 3 GiB libres en el disco. Los reintentos se reparten
+- Se ven en Chats; el endpoint `admin-post.php?action=bakata_bcc_media` pide `manage_woocommerce`
+  y nonce, y solo recibe el número local del mensaje.
+- Límites: 16 MB por archivo, 1 GiB en total y siempre 3 GiB libres en el disco. El chat dice si
+  un archivo pesa demasiado, no hubo espacio o ya no está disponible. Los reintentos se reparten
   en los 7 días; el interruptor de emergencia también detiene las descargas.
 - Ningún archivo dura más de 180 días, aunque `retention_days` sea mayor (el texto sí se conserva);
   una retención menor también aplica a los archivos.
 - Se borran con el chat: la retención (`retention_days`) y el borrado de un cliente eliminan la
   fila (`media_files`) y el archivo; la tarea diaria retira los archivos huérfanos.
-- No van en los respaldos (ver `docs/production.md`). Las instantáneas de disco de Lightsail sí los incluyen.
+- No van en los respaldos (ver `docs/production.md`): después de restaurar, los chats dicen
+  «El archivo no está disponible». Las instantáneas de disco de Lightsail sí los incluyen.
 - Orden de despliegue: primero los pasos en el host (imagen del proxy que permite
   `lookaside.fbsbx.com` y script de respaldo que excluye la carpeta) y después la versión. La
   migración (esquema 3) solo agrega una tabla; una versión anterior la ignora, **pero no borra
