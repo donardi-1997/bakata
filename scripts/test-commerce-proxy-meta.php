@@ -1,0 +1,100 @@
+<?php
+// Offline contract: the WhatsApp Graph calls of the configured phone number and
+// account go through the commerce proxy, also without a logged-in user
+// (WP-Cron); everything else on Meta stays denied. No socket is opened.
+declare(strict_types=1);
+
+namespace Bakata\Core\Commerce {
+    function curl_init(string $url) { ++$GLOBALS['inits']; return new \stdClass(); }
+    function curl_setopt_array($h, array $o): bool { $GLOBALS['opts'] = $o; return true; }
+    function curl_setopt($h, int $k, $v): bool { return true; }
+    function curl_exec($h) { ($GLOBALS['opts'][CURLOPT_WRITEFUNCTION])($h, '{"messages":[{"id":"wamid.x"}]}'); return true; }
+    function curl_getinfo($h, ?int $o = null) { return 200; }
+    function curl_errno($h): int { return 0; }
+    function curl_close($h): void {}
+}
+
+namespace Bakata\Core\WhatsApp {
+    // php -n has no mbstring everywhere; the settings only trim short texts.
+    function mb_substr(string $s, int $start, ?int $length = null): string { return substr($s, $start, $length); }
+    function mb_strlen(string $s): int { return strlen($s); }
+}
+
+namespace {
+require dirname(__DIR__) . '/wp-content/plugins/bakata-core/src/Commerce/CatalogProxy.php';
+use Bakata\Core\Commerce\CatalogProxy;
+
+foreach (explode(' ', 'CURLPROXY_HTTPS CURLAUTH_BASIC CURLPROTO_HTTPS CURLINFO_RESPONSE_CODE CURLOPT_PROXY CURLOPT_PROXYTYPE CURLOPT_PROXYAUTH CURLOPT_PROXYUSERPWD CURLOPT_NOPROXY CURLOPT_PROXY_SSL_VERIFYPEER CURLOPT_PROXY_SSL_VERIFYHOST CURLOPT_PROXY_CAINFO CURLOPT_SSL_VERIFYPEER CURLOPT_SSL_VERIFYHOST CURLOPT_CAINFO CURLOPT_PROTOCOLS CURLOPT_REDIR_PROTOCOLS CURLOPT_FOLLOWLOCATION CURLOPT_MAXREDIRS CURLOPT_CONNECTTIMEOUT CURLOPT_TIMEOUT CURLOPT_CUSTOMREQUEST CURLOPT_HTTPHEADER CURLOPT_SUPPRESS_CONNECT_HEADERS CURLOPT_WRITEFUNCTION CURLOPT_HEADERFUNCTION CURLOPT_POSTFIELDS CURLOPT_USERAGENT CURLOPT_HTTP_VERSION CURL_HTTP_VERSION_1_1 CURLOPT_ENCODING CURLOPT_SSLVERSION CURLOPT_PROXY_SSLVERSION CURL_SSLVERSION_TLSv1_2 CURLINFO_SIZE_DOWNLOAD CURLINFO_TOTAL_TIME') as $i => $name) {
+    if (!defined($name)) { define($name, $i + 1); }
+}
+class WP_Error { public function __construct(public string $code, public string $message = '') {} }
+function current_user_can(string $cap): bool { return false; }
+function get_status_header_desc(int $s): string { return 'OK'; }
+function get_bloginfo(string $k): string { return 'fixture'; }
+function get_option(string $k, $default = false) { return $k === 'bakata_bcc_settings' ? $GLOBALS['settings'] : $default; }
+function ck(bool $c, string $label): void { if (!$c) { throw new RuntimeException($label); } }
+
+$dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'bakata-meta-' . bin2hex(random_bytes(6));
+mkdir($dir);
+ini_set('error_log', $dir . '/log');
+file_put_contents($dir . '/ca.pem', "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n");
+file_put_contents($dir . '/config.json', json_encode([
+    'proxy' => 'https://bakata-commerce-proxy:8443', 'credential' => 'wordpress:synthetic',
+    'proxy_ca' => $dir . '/ca.pem', 'provider_ca' => $dir . '/ca.pem',
+]));
+define('BAKATA_COMMERCE_PROXY_CONFIG', $dir . '/config.json');
+
+$G = 'https://graph.facebook.com';
+$headers = ['Authorization' => 'Bearer synthetic', 'Content-Type' => 'application/json'];
+$run = static function (string $method, string $url, array $h, string $body) {
+    $GLOBALS['inits'] = 0;
+    return CatalogProxy::request(false, ['method' => $method, 'headers' => $h, 'body' => $body], $url);
+};
+$denied = static function (string $method, string $url, ?array $h = null, string $label = '') use ($run, $headers) {
+    $result = $run($method, $url, $h ?? $headers, $method === 'GET' ? '' : '{}');
+    ck($result instanceof WP_Error && $result->code === 'commerce_proxy_denied' && $GLOBALS['inits'] === 0,
+        "expected denial: $method $url $label");
+};
+$send = "$G/v24.0/11111/messages";
+
+// Without the plugin's WhatsApp settings class nothing on Meta is reachable.
+$GLOBALS['settings'] = [];
+$denied('POST', $send, null, 'without settings class');
+require dirname(__DIR__) . '/wp-content/plugins/bakata-core/src/WhatsApp/Config.php';
+$denied('POST', "$G/v24.0//messages", null, 'without ids');
+$GLOBALS['settings'] = ['phone_number_id' => '11111', 'waba_id' => '22222'];
+
+$fields = 'fields=name,language,status,category,components,quality_score,id';
+$allowed = [['POST', $send], ['GET', "$G/v24.0/11111?fields=whatsapp_business_manager_messaging_limit"],
+    ['GET', "$G/v24.0/22222/message_templates?limit=1&$fields"],
+    ['GET', "$G/v24.0/22222/message_templates?limit=250&$fields"]];
+foreach ($allowed as [$method, $url]) {
+    $result = $run($method, $url, $headers, $method === 'POST' ? '{}' : '');
+    ck(is_array($result) && $result['response']['code'] === 200 && $GLOBALS['inits'] === 1, "expected response: $method $url");
+}
+$o = $GLOBALS['opts'];
+ck($o[CURLOPT_SSL_VERIFYPEER] === true && $o[CURLOPT_SSL_VERIFYHOST] === 2
+    && $o[CURLOPT_PROXY_SSL_VERIFYPEER] === true && $o[CURLOPT_FOLLOWLOCATION] === false, 'transport options weakened');
+
+foreach ([['POST', "$G/v24.0/99999/messages"], ['POST', "$G/v23.0/11111/messages"], ['POST', "$send?x=1"],
+    ['GET', $send], ['DELETE', $send], ['POST', "$G/v24.0/22222/message_templates"],
+    ['GET', "$G/v24.0/99999/message_templates?limit=1&$fields"],
+    ['GET', "$G/v24.0/22222/message_templates?limit=251&$fields"],
+    ['GET', "$G/v24.0/22222/message_templates?limit=1&$fields&after=x"],
+    ['GET', "$G/v24.0/11111"], ['GET', "$G/v24.0/11111?fields=access_token"], ['GET', "$G/v24.0/1234567890"],
+    ['GET', "$G/me"], ['POST', "$G/v24.0/11111/messages/../register"], ['POST', "$G./v24.0/11111/messages"],
+    ['POST', 'https://graph.facebook.com:8443/v24.0/11111/messages'], ['POST', 'http://graph.facebook.com/v24.0/11111/messages'],
+    ['POST', 'https://u@graph.facebook.com/v24.0/11111/messages'], ['POST', 'https:/graph.facebook.com/v24.0/11111/messages']]
+    as [$method, $url]) {
+    $denied($method, $url);
+}
+$denied('POST', $send, $headers + ['Cookie' => 'a=b'], 'cookie');
+$denied('POST', $send, $headers + ['x-platform-id' => 'p'], 'foreign header');
+// An earlier guard's refusal is kept, and unrelated hosts are not touched.
+$guard = new WP_Error('earlier');
+ck(CatalogProxy::request($guard, ['method' => 'POST'], $send) === $guard, 'earlier denial replaced');
+ck(CatalogProxy::request(false, ['method' => 'GET'], 'https://example.invalid/') === false, 'unrelated host intercepted');
+// The new provider gives anonymous visitors no other provider's routes.
+$denied('GET', 'https://api.dropi.co/integrations/categories/', ['Accept' => 'application/json']);
+echo json_encode(['status' => 'PASS']) . "\n";
+}

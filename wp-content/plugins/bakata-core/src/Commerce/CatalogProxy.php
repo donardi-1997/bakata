@@ -26,6 +26,8 @@ final class CatalogProxy
     // and a JSON content type for the preference creation.
     private const MERCADO_PAGO_HEADERS = ['accept', 'authorization', 'content-type',
         'x-platform-id', 'x-product-id', 'x-integrator-id'];
+    private const GRAPH_HEADERS = ['authorization', 'content-type'];
+    private const PROVIDER_HOSTS = ['api.dropi.co', 'api.mercadopago.com', 'graph.facebook.com'];
 
     public static function register(): void
     {
@@ -109,7 +111,37 @@ final class CatalogProxy
             }
             return false;
         }
+        if ($host === 'graph.facebook.com') {
+            return self::graphAllowed($method, $path, $query);
+        }
         return false;
+    }
+
+    /**
+     * WhatsApp Cloud API: only the calls the plugin makes, for the configured
+     * phone number and business account. Media and account changes stay denied.
+     */
+    private static function graphAllowed(string $method, string $path, ?string $query): bool
+    {
+        if (!class_exists(\Bakata\Core\WhatsApp\Config::class)) {
+            return false;
+        }
+        $config = \Bakata\Core\WhatsApp\Config::fromWordPress();
+        $version = '/' . $config->get('graph_version') . '/';
+        $phone = (string) $config->get('phone_number_id');
+        $waba = (string) $config->get('waba_id');
+        if ($phone !== '') {
+            if ($method === 'POST' && $query === null && $path === $version . $phone . '/messages') {
+                return true;
+            }
+            if ($method === 'GET' && $path === $version . $phone
+                && $query === 'fields=whatsapp_business_manager_messaging_limit') {
+                return true;
+            }
+        }
+        return $waba !== '' && $method === 'GET' && $path === $version . $waba . '/message_templates'
+            && preg_match('/\Alimit=(?:[1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|250)'
+                . '&fields=name,language,status,category,components,quality_score,id\z/D', (string) $query) === 1;
     }
 
     /**
@@ -151,6 +183,7 @@ final class CatalogProxy
         $provider = is_string($host) ? match (rtrim(strtolower($host), '.')) {
             'api.dropi.co' => 'dropi',
             'api.mercadopago.com' => 'mercadopago',
+            'graph.facebook.com' => 'meta',
             default => null,
         } : null;
         if ($provider === null) {
@@ -169,7 +202,9 @@ final class CatalogProxy
         }
         $method = strtoupper((string) ($args['method'] ?? 'GET'));
         if (!self::allowed($url, $method)
-            || (!current_user_can('manage_woocommerce') && !self::buyerFlowAllowed($url, $method))
+            // WhatsApp is sent from WP-Cron, with no user: its exact routes and
+            // the access token the caller must hold are the control.
+            || ($provider !== 'meta' && !current_user_can('manage_woocommerce') && !self::buyerFlowAllowed($url, $method))
             || (!function_exists('curl_init') && !function_exists(__NAMESPACE__ . '\\curl_init'))
             || !defined('CURLPROXY_HTTPS')) {
             return $denied();
@@ -258,7 +293,11 @@ final class CatalogProxy
     /** @return list<string>|null */
     private static function requestHeaders(mixed $input, string $provider): ?array
     {
-        $allowed = $provider === 'dropi' ? self::DROPI_HEADERS : self::MERCADO_PAGO_HEADERS;
+        $allowed = match ($provider) {
+            'dropi' => self::DROPI_HEADERS,
+            'mercadopago' => self::MERCADO_PAGO_HEADERS,
+            'meta' => self::GRAPH_HEADERS,
+        };
         if (!is_iterable($input)) {
             return null;
         }
@@ -345,13 +384,13 @@ final class CatalogProxy
         }
         // Fold first, then lowercase: fullwidth capitals are not ASCII-lowerable.
         $folded = strtolower(strtr($host, $fold));
-        if ($folded === 'api.dropi.co' || $folded === 'api.mercadopago.com') {
+        if (in_array($folded, self::PROVIDER_HOSTS, true)) {
             return true;
         }
         // A remaining non-ASCII character may be ignorable or mapped by IDNA.
         // Compare its ASCII skeleton; only a provider match is denied.
         $skeleton = preg_replace('/[^\x00-\x7f]/', '', $folded);
-        return $skeleton === 'api.dropi.co' || $skeleton === 'api.mercadopago.com';
+        return in_array($skeleton, self::PROVIDER_HOSTS, true);
     }
 
     private static function responseBodyLimit(string $url, string $method): int
