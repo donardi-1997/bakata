@@ -12,6 +12,9 @@ final readonly class HttpResponse
 /** Network failure or timeout: the remote outcome is unknown. */
 final class TransportException extends \RuntimeException {}
 
+/** A received file is bigger than the limit: asking again would not change that. */
+final class MediaTooLargeException extends \InvalidArgumentException {}
+
 interface HttpTransport
 {
     /** @param array<string,string> $headers */
@@ -22,9 +25,15 @@ final class WpHttpTransport implements HttpTransport
 {
     public function request(string $method, string $url, array $headers, ?string $body, int $timeout): HttpResponse
     {
+        // Only Meta's media host answers with a whole file; one byte over the limit lets the caller see it was too big.
+        $limit = parse_url($url, PHP_URL_HOST) === 'lookaside.fbsbx.com' ? 16 * 1024 * 1024 + 1 : 6 * 1024 * 1024;
         $response = wp_remote_request($url, ['method' => $method, 'headers' => $headers, 'body' => $body,
-            'timeout' => $timeout, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => 6 * 1024 * 1024]);
+            'timeout' => $timeout, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => $limit]);
         if (is_wp_error($response)) {
+            // The commerce proxy stops a media transfer at the limit: that is not a network failure.
+            if ($response->get_error_code() === 'commerce_proxy_media_too_large') {
+                throw new MediaTooLargeException('Media over the size limit.');
+            }
             throw new TransportException('HTTP transport failure: ' . $response->get_error_code());
         }
         return new HttpResponse((int) wp_remote_retrieve_response_code($response), (string) wp_remote_retrieve_body($response));
@@ -150,7 +159,9 @@ final class CloudApi implements MediaSource
         if (preg_match('/\A\d{5,30}\z/', $mediaId) !== 1) {
             throw new \InvalidArgumentException('Invalid media id.');
         }
-        $data = $this->call('GET', $mediaId);
+        $phone = (string) $this->config->get('phone_number_id');
+        // Naming the number limits the answer to files that this number received.
+        $data = $this->call('GET', $mediaId . ($phone === '' ? '' : '?phone_number_id=' . rawurlencode($phone)));
         return ['url' => (string) ($data['url'] ?? ''), 'mime_type' => (string) ($data['mime_type'] ?? ''),
             'sha256' => (string) ($data['sha256'] ?? ''), 'file_size' => (int) ($data['file_size'] ?? 0)];
     }
@@ -168,7 +179,10 @@ final class CloudApi implements MediaSource
             throw new \InvalidArgumentException('Refusing media URL or size.');
         }
         $response = $this->http->request('GET', $media['url'], ['Authorization' => $this->headers()['Authorization']], null, 30);
-        if ($response->status !== 200 || strlen($response->body) > $maxBytes) {
+        if ($response->status === 200 && strlen($response->body) > $maxBytes) {
+            throw new MediaTooLargeException('Media over the size limit.');
+        }
+        if ($response->status !== 200) {
             throw new MetaApiException('Media download failed', $response->status, 0, $response->status >= 500);
         }
         if ($media['sha256'] !== '' && !hash_equals($media['sha256'], hash('sha256', $response->body))) {

@@ -95,8 +95,8 @@ final class Inbox
 
     private function messageSql(): string
     {
-        return 'SELECT m.id,m.conversation_id,m.direction,m.type,m.body,m.author,m.status,m.wamid,m.outbox_id,m.created_at,o.status outbox_status,o.error outbox_error,o.next_attempt_at FROM '
-            .$this->t('messages').' m LEFT JOIN '.$this->t('outbox').' o ON o.id=m.outbox_id';
+        return 'SELECT m.id,m.conversation_id,m.direction,m.type,m.body,m.author,m.status,m.wamid,m.outbox_id,m.created_at,o.status outbox_status,o.error outbox_error,o.next_attempt_at,f.status media_status,f.file media_file,f.mime media_mime,f.attempts media_attempts FROM '
+            .$this->t('messages').' m LEFT JOIN '.$this->t('outbox').' o ON o.id=m.outbox_id LEFT JOIN '.$this->t('media_files').' f ON f.message_id=m.id';
     }
 
     /** Adds the real delivery state of outgoing messages: the queue row knows it, the message row does not always. */
@@ -106,7 +106,9 @@ final class Inbox
         foreach($rows as $row)if($row['status']==='suggested')$keys[]='reply:'.substr((string)$row['wamid'],10);
         $queued=[];
         if($keys!==[])foreach($this->store->db->all('SELECT intent_key,status,error,next_attempt_at FROM '.$this->t('outbox').' WHERE intent_key IN ('.implode(',',array_fill(0,count($keys),'?')).')',$keys) as $row)$queued[$row['intent_key']]=$row;
-        return array_map(static function(array $row) use($queued):array{
+        $files=MediaLibrary::fromWordPress($this->store);
+        return array_map(static function(array $row) use($queued,$files):array{
+            if($row['media_status']==='stored'&&$files->gone((string)$row['media_file'],(int)$row['created_at']))$row['media_status']='unavailable';
             $row['delivery']=null;
             if($row['direction']!=='out')return $row;
             $auto=$row['status']==='suggested'?($queued['reply:'.substr((string)$row['wamid'],10)]??null):null;
