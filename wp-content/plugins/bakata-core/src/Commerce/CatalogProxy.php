@@ -120,6 +120,11 @@ final class CatalogProxy
     /**
      * WhatsApp Cloud API: only the calls the plugin makes, for the configured
      * phone number and business account. Media and account changes stay denied.
+     *
+     * This is the only route limit: the gateway authorizes the CONNECT host and
+     * cannot see inside the TLS tunnel, as with Dropi and Mercado Pago. Code that
+     * holds the proxy credential could reach other routes of an allowed host.
+     * The owner accepted this for graph.facebook.com.
      */
     private static function graphAllowed(string $method, string $path, ?string $query): bool
     {
