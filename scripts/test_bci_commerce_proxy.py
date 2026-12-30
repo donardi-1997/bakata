@@ -245,7 +245,7 @@ class CommerceProxyTests(unittest.TestCase):
                       in zip([mercado] + names, names)]), mercado)
 
     def test_refresh_host_accepts_mercado_cname_chain(self):
-        dropi, mercado = gateway.HOSTS
+        dropi, mercado = gateway.HOSTS[:2]
         elb = "lb-tl-api-segmented-1.example.elb.amazonaws.com."
         answer = _Answer(_RRSet("CNAME", _Row(elb), name=mercado),
                          _RRSet("A", _Row("1.1.1.1"), _Row("8.8.8.8"), name=elb))
@@ -273,7 +273,7 @@ class CommerceProxyTests(unittest.TestCase):
                 self.assertEqual(nft.call_count, 1)
 
     def test_provider_sets_do_not_share_updates(self):
-        dropi, mercado = gateway.HOSTS
+        dropi, mercado = gateway.HOSTS[:2]
         with patch.object(gateway, "nft") as nft:
             gateway.replace_addresses(dropi, ["1.1.1.1"], 10)
             gateway.replace_addresses(mercado, ["8.8.8.8"], 10)
@@ -363,7 +363,7 @@ class CommerceProxyTests(unittest.TestCase):
 
     def test_exact_provider_names_only(self):
         self.assertEqual(set(gateway.HOSTS),
-                         {"api.dropi.co.", "api.mercadopago.com."})
+                         {"api.dropi.co.", "api.mercadopago.com.", "graph.facebook.com."})
         for host in gateway.HOSTS:
             self.assertEqual(gateway.provider_for(host.upper()), host)
         for name in ["api.dropi.co.evil.", "sub.api.dropi.co.",
@@ -384,7 +384,7 @@ class CommerceProxyTests(unittest.TestCase):
         return replies[0]
 
     def test_dns_refuses_third_party_and_unapproved_types(self):
-        dropi, mercado = gateway.HOSTS
+        dropi, mercado = gateway.HOSTS[:2]
         future = time.monotonic() + 60
         snapshots = {dropi: (("1.1.1.1",), future),
                      mercado: (("8.8.8.8",), future)}
@@ -400,7 +400,7 @@ class CommerceProxyTests(unittest.TestCase):
         self.assertEqual(reply.rcode, "REFUSED")
 
     def test_dns_refuses_multiple_questions(self):
-        dropi, mercado = gateway.HOSTS
+        dropi, mercado = gateway.HOSTS[:2]
         future = time.monotonic() + 60
         replies = []
         sock = Mock()
@@ -441,7 +441,7 @@ class CommerceProxyTests(unittest.TestCase):
         sock.sendto.assert_called_once_with(b"reply", ("peer", 1))
 
     def test_dns_provider_down_or_expired_does_not_affect_other(self):
-        dropi, mercado = gateway.HOSTS
+        dropi, mercado = gateway.HOSTS[:2]
         future = time.monotonic() + 60
         for failed_host, healthy_host in [(dropi, mercado), (mercado, dropi)]:
             for failed in [((), 0.0), (("1.1.1.1",), 0.0)]:
@@ -456,7 +456,7 @@ class CommerceProxyTests(unittest.TestCase):
                     self.assertEqual(reply.answer[0][-1], "8.8.8.8")
 
     def test_one_provider_failure_keeps_other_fresh(self):
-        dropi, mercado = gateway.HOSTS
+        dropi, mercado = gateway.HOSTS[:2]
         def resolve(host):
             if host == dropi:
                 raise OSError("fixture")
@@ -479,7 +479,7 @@ class CommerceProxyTests(unittest.TestCase):
             self.assertGreater(gateway.SNAPSHOTS[mercado][1], time.monotonic())
 
     def test_refresh_host_rejects_bad_answer_without_touching_other(self):
-        dropi, mercado = gateway.HOSTS
+        dropi, mercado = gateway.HOSTS[:2]
         other = (("8.8.8.8",), time.monotonic() + 60)
         answers = [
             _Answer(_RRSet("A", _Row("1.1.1.1", 60), _Row("127.0.0.1", 60),
@@ -502,7 +502,7 @@ class CommerceProxyTests(unittest.TestCase):
                     f"flush set inet commerce {gateway.PROVIDERS[dropi]}\n")
 
     def test_mercado_failure_clears_its_set_but_dropi_stays_healthy(self):
-        dropi, mercado = gateway.HOSTS
+        dropi, mercado = gateway.HOSTS[:2]
         def resolve(host):
             if host == mercado:
                 raise OSError("fixture")
@@ -525,7 +525,7 @@ class CommerceProxyTests(unittest.TestCase):
             self.assertEqual(health.call_args.args[0], True)
 
     def test_refresh_loop_schedules_each_provider_independently(self):
-        dropi, mercado = gateway.HOSTS
+        dropi, mercado = gateway.HOSTS[:2]
         calls = []
         def refresh_host(host):
             calls.append(host)
@@ -542,7 +542,7 @@ class CommerceProxyTests(unittest.TestCase):
         self.assertEqual(clock.sleeps, [2, 2, 2, 2, 2, 2])
 
     def test_health_aggregates_from_required_provider(self):
-        dropi, mercado = gateway.HOSTS
+        dropi, mercado = gateway.HOSTS[:2]
         future = time.monotonic() + 60
         cases = [
             ({dropi: (("1.1.1.1",), future), mercado: (("8.8.8.8",), future)}, True),
@@ -561,13 +561,13 @@ class CommerceProxyTests(unittest.TestCase):
                 if expected:
                     self.assertGreater(health.call_args.args[1], 0)
                 providers = health.call_args.kwargs["providers"]
-                for host in gateway.HOSTS:
+                for host in snapshots:
                     addresses, expiry = snapshots[host]
                     self.assertEqual(providers[gateway.PROVIDERS[host]]["ok"],
                                      bool(addresses) and expiry > time.monotonic())
 
     def test_publish_health_ttl_follows_required_provider(self):
-        dropi, mercado = gateway.HOSTS
+        dropi, mercado = gateway.HOSTS[:2]
         for dropi_expiry, mercado_expiry, expected_ttl in [
                 (110.0, 140.0, 10.0), (140.0, 110.0, 40.0)]:
             with self.subTest(expected_ttl=expected_ttl), \
@@ -615,7 +615,7 @@ class CommerceProxyTests(unittest.TestCase):
 
     def test_only_exact_provider_authority(self):
         text = (SERVICE / "squid.conf").read_text()
-        self.assertIn("acl exact_providers dstdomain api.dropi.co api.mercadopago.com\n", text)
+        self.assertIn("acl exact_providers dstdomain api.dropi.co api.mercadopago.com graph.facebook.com\n", text)
         self.assertIn("acl secure_port port 443\n", text)
         self.assertIn("acl connect_only method CONNECT\n", text)
         self.assertIn("http_access allow wordpress_identity connect_only secure_port exact_providers", text)
@@ -667,7 +667,7 @@ class CommerceProxyTests(unittest.TestCase):
         for line in text.splitlines():
             if f"skuid {squid_uid}" in line and line.endswith("accept"):
                 self.assertRegex(
-                    line, r"ip daddr @(dropi|mercadopago) tcp dport 443 accept$")
+                    line, r"ip daddr @(dropi|mercadopago|whatsapp) tcp dport 443 accept$")
 
     def test_no_docker_restart_bypass_or_published_ports(self):
         text = (SERVICE / "compose.yaml").read_text()
