@@ -52,7 +52,7 @@ def addresses(host):
     return [item["set"].get("elem", []) for item in table["nftables"] if "set" in item][0]
 
 
-dropi, mercado = gateway.HOSTS
+dropi, mercado = gateway.HOSTS[:2]
 gateway.replace_addresses(gateway.MAIL_HOST, ["1.1.1.1"], 1)
 assert addresses(gateway.MAIL_HOST)
 time.sleep(1.2)
