@@ -46,6 +46,32 @@
     counter.classList.toggle('is-over', area.value.length >= max);
   }
 
+  /** With a file the text is its caption and may be empty. Says what was picked and stops what the server would refuse. */
+  function attach() {
+    const form = composer();
+    const input = form && $('input[type="file"]', form);
+    if (!input) return;
+    const file = input.files[0];
+    const area = $('textarea', form);
+    area.required = !file;
+    const line = $('[data-wa-picked]', form);
+    let problem = '';
+    if (file) {
+      const mb = (bytes) => (Math.floor(bytes / 104857.6) / 10).toLocaleString('es-CO') + ' MB';
+      const limits = input.dataset;
+      const max = Number(file.type.startsWith('video/') ? limits.maxVideo : limits.maxImage);
+      const server = Number(limits.maxServer);
+      if (file.type && !input.accept.split(',').includes(file.type)) problem = 'Ese formato no se acepta: usa JPG, PNG o MP4.';
+      else if (server && file.size > server) problem = 'Supera lo que el servidor acepta hoy (' + mb(server) + ').';
+      else if (file.size > max) problem = 'Supera el límite de ' + mb(max) + '.';
+      line.textContent = file.name + ' · ' + mb(file.size) + (problem ? '. ' + problem : '');
+    }
+    line.hidden = !file;
+    line.classList.toggle('is-over', problem !== '');
+    input.setCustomValidity(problem);
+    area.setCustomValidity(file && area.value.trim().length > Number(input.dataset.maxCaption) ? 'El texto que acompaña un archivo no puede pasar de 1.024 caracteres.' : '');
+  }
+
   function write(text) {
     const area = $('textarea', composer() || undefined);
     if (!composer() || !area) return false;
@@ -94,6 +120,7 @@
     if (area) {
       if (!area.value) area.value = store.get(draftKey());
       grow(area);
+      attach();
     }
     drafts();
     const list = thread();
@@ -155,6 +182,7 @@
     const from = inbox().dataset.chat;
     const sent = reply ? form.elements.body.value : '';
     const id = ++visit;
+    if (reply && form.elements.attachment?.files.length) say('Subiendo el archivo…');
     try {
       const response = await fetch(endpoint(form), { method: 'POST', body: new FormData(form), credentials: 'same-origin' });
       const html = await response.text();
@@ -170,6 +198,8 @@
         schedule(lost ? 8000 : 400); // the next pass clears the bar
         return;
       }
+      // The web server can refuse a big upload before WordPress sees it.
+      if (response.status === 413) { offline('No se envió: el archivo es más grande de lo que el servidor acepta.'); schedule(8000); return; }
       if (response.status === 403) { offline('Tu sesión venció. Tu texto sigue aquí: recarga la página para continuar.', true); return; }
       if (!response.ok || !swap(html)) throw new Error('unexpected page');
       history.replaceState({ wa: true }, '', response.url);
@@ -399,7 +429,10 @@
   window.addEventListener('pageshow', (event) => { if (event.persisted) $$('button[type="submit"]').forEach((button) => { button.disabled = false; }); });
 
   app.addEventListener('input', (event) => {
-    if (event.target.closest('[data-wa-composer]')) { store.set(draftKey(), event.target.value); grow(event.target); }
+    if (event.target.closest('[data-wa-composer]')) {
+      if (event.target.matches('textarea')) { store.set(draftKey(), event.target.value); grow(event.target); }
+      attach();
+    }
     else if (event.target.closest('[data-wa-faq], [data-wa-templates], .bk-wa-settings')) dirty = true;
   });
 

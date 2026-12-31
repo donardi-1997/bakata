@@ -152,6 +152,12 @@ body:has(.bk-bcc-app.is-bandeja) #wpfooter { display: none; }
 .bk-wa-window.is-success .bk-wa-icon { color: var(--bk-success); }
 .bk-wa-composer { display: grid; gap: .5rem; margin: 0; }
 .bk-bcc-app .bk-wa-composer textarea { width: 100%; min-height: 3.6rem; max-height: 14rem; margin: 0; padding: .55rem .7rem; border-radius: 9px; font-size: .9375rem; line-height: 1.45; resize: vertical; }
+.bk-wa-attach { display: grid; gap: .2rem; min-width: 0; color: var(--bk-muted); font-size: .75rem; line-height: 1.45; }
+.bk-wa-attach label { color: var(--bk-text); font-size: .8125rem; font-weight: 600; }
+.bk-wa-attach input { max-width: 100%; min-height: var(--wa-target); color: var(--bk-text); font-size: .8125rem; }
+.bk-wa-attach__limit { color: var(--bk-text); font-weight: 600; }
+.bk-wa-attach__picked { color: var(--bk-text); overflow-wrap: anywhere; }
+.bk-wa-attach__picked.is-over { color: var(--bk-error); font-weight: 700; }
 .bk-wa-composer__bar { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .8rem; }
 .bk-wa-composer__bar > .button-primary { margin-left: auto; min-width: 7rem; }
 .bk-wa-keys, .bk-wa-counter { color: var(--bk-muted); font-size: .75rem; }

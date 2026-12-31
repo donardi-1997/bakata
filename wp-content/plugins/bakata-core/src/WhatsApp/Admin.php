@@ -27,6 +27,18 @@ final class Admin
         'reply_not_in_human_mode'=>['error','No se envió: primero toma el chat.'],
         'reply_closed'=>['error','No se envió: este chat ya está cerrado.'],
         'reply_outside_service_window'=>['error','No se envió: pasaron más de 24 h desde el último mensaje del cliente. Meta solo permite una plantilla aprobada.'],
+        'reply_gone'=>['error','No se envió: el chat ya no existe.'],
+        'reply_file_too_big'=>['error','No se envió: el archivo es demasiado grande. Fotos hasta 5 MB y videos hasta 16 MB.'],
+        'reply_image_too_large'=>['error','No se envió: la foto pesa más de 5 MB.'],
+        'reply_video_too_large'=>['error','No se envió: el video pesa más de 16 MB.'],
+        'reply_unsupported_type'=>['error','No se envió: ese archivo no sirve. Solo se aceptan fotos JPG o PNG y videos MP4; los MOV y las fotos HEIC del iPhone no.'],
+        'reply_empty_file'=>['error','No se envió: el archivo está vacío. Elige otro.'],
+        'reply_caption_too_long'=>['error','No se envió: el texto que acompaña el archivo supera los 1.024 caracteres.'],
+        'reply_caption_invalid'=>['error','No se envió: el texto que acompaña el archivo tiene caracteres que no se pueden leer. Escríbelo de nuevo.'],
+        'reply_upload_partial'=>['error','No se envió: el archivo llegó incompleto. Revisa tu conexión e inténtalo de nuevo.'],
+        'reply_upload_failed'=>['error','No se envió: el servidor no pudo recibir el archivo. Inténtalo de nuevo.'],
+        'reply_no_space'=>['error','No se envió: no hay espacio para guardar el archivo. Avisa a quien administra la tienda.'],
+        'reply_storage_failed'=>['error','No se envió: el servidor no pudo guardar el archivo. Inténtalo de nuevo y, si sigue igual, avisa a quien administra la tienda.'],
         'taken'=>['success','El chat quedó a tu cargo. La IA ya no responde aquí.'],
         'released'=>['success','La IA vuelve a atender este chat.'],
         'released_drafts'=>['success','El chat pasó a la IA, que solo prepara borradores: nadie le responde al cliente hasta que alguien lo tome.'],
@@ -108,8 +120,19 @@ final class Admin
         $code=isset($_GET['bcc_notice'])&&is_string($_GET['bcc_notice'])?sanitize_key($_GET['bcc_notice']):'';
         if($code===''||!in_array($code,$accept,true)||!isset(self::NOTICES[$code]))return '';
         [$tone,$text]=self::NOTICES[$code];
+        // When the server takes less than WhatsApp does, that is the limit the operator ran into.
+        if($code==='reply_file_too_big'&&($limit=self::serverLimit())>0)$text='No se envió: el archivo supera lo que el servidor acepta hoy ('.self::megabytes($limit).').';
         return '<div class="notice notice-'.esc_attr($tone).' inline" role="'.($tone==='success'?'status':'alert').'" data-wa-notice="'.esc_attr($code).'"><p>'.esc_html($text).'</p></div>';
     }
+
+    /** The most this server takes in one upload, only when it is less than the biggest file that can be sent; otherwise 0. */
+    public static function serverLimit(): int
+    {
+        $limit=function_exists('wp_max_upload_size')?(int)wp_max_upload_size():0;
+        return $limit<Operator::MAX_VIDEO?max(0,$limit):0;
+    }
+
+    public static function megabytes(int $bytes): string { return str_replace('.',',',(string)(intdiv($bytes*10,1048576)/10)).' MB'; }
 
     /** @return array{segment:string,status:string,mode:string,tag:string,q:string,n:int,desde:string} */
     public static function filters(array $source): array
@@ -153,17 +176,45 @@ final class Admin
         self::back('closed',['conversation_id'=>$id]);
     }
 
+    /** A text reply, or a photo or video with the text as its caption. */
     public static function reply(): void
     {
-        self::begin('reply');$id=absint(self::post('conversation_id'));$store=self::store();$code='reply_sent';
+        self::begin('reply');
+        // A body over post_max_size arrives empty. The form's address still carries the action, the nonce and the chat.
+        if(($_SERVER['REQUEST_METHOD']??'')==='POST'&&$_POST===[]&&$_FILES===[]&&(int)($_SERVER['CONTENT_LENGTH']??0)>0)
+            self::back('reply_file_too_big',['conversation_id'=>isset($_GET['conversation_id'])&&is_string($_GET['conversation_id'])?absint($_GET['conversation_id']):0]);
+        $id=absint(self::post('conversation_id'));$store=self::store();$code='reply_sent';$media=false;
         try{
-            Operator::reply($store,$id,self::post('body'),self::actor(),sanitize_key(self::post('submission_id')));
+            $file=self::attachment();$media=$file!==null;$submission=sanitize_key(self::post('submission_id'));
+            if($media)Operator::sendMedia($store,$id,$file,self::post('body'),self::actor(),$submission,MediaLibrary::fromWordPress($store));
+            else Operator::reply($store,$id,self::post('body'),self::actor(),$submission);
             // Only up to what was on screen: a message that arrived while writing has not been read.
             if(($seen=absint(self::post('last_seen')))>0)(new Inbox($store))->markRead($id,$seen);
         }
         catch(\DomainException $e){$code='reply_'.$e->getMessage();}
-        catch(\InvalidArgumentException){$code='reply_invalid';}
+        catch(\InvalidArgumentException $e){$code=!$media?'reply_invalid':match($e->getMessage()){'conversation_not_found','contact_not_found'=>'reply_gone','invalid_text'=>'reply_caption_invalid',default=>'reply_'.$e->getMessage()};}
         self::back(isset(self::NOTICES[$code])?$code:'reply_invalid',['conversation_id'=>$id]);
+    }
+
+    /**
+     * The bytes of the attached file, or null when none was chosen. Only a file PHP itself received is read.
+     *
+     * @throws \DomainException file_too_big, upload_partial or upload_failed
+     */
+    private static function attachment(): ?string
+    {
+        $file=$_FILES['attachment']??null;
+        if($file===null)return null;
+        $error=is_array($file)&&is_int($file['error']??null)?$file['error']:-1;
+        if($error===UPLOAD_ERR_NO_FILE)return null;
+        if($error===UPLOAD_ERR_INI_SIZE||$error===UPLOAD_ERR_FORM_SIZE)throw new \DomainException('file_too_big');
+        if($error===UPLOAD_ERR_PARTIAL)throw new \DomainException('upload_partial');
+        $path=$error===UPLOAD_ERR_OK&&is_string($file['tmp_name']??null)?$file['tmp_name']:'';
+        if($path===''||!is_uploaded_file($path))throw new \DomainException('upload_failed');
+        if((int)filesize($path)>Operator::MAX_VIDEO)throw new \DomainException('file_too_big'); // never read more than can be sent
+        $bytes=file_get_contents($path);
+        if($bytes===false)throw new \DomainException('upload_failed');
+        return $bytes;
     }
 
     public static function tag(): void
