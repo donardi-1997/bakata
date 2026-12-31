@@ -156,16 +156,22 @@ the production hostname, a non-root caller, unpinned package bytes, an already
 installed unit that differs from the pin, a lint failure, or a stopped
 WordPress container. It then installs/enables the timer, runs the service once
 and requires `Result=success`, confirms the timer is active, and requires
-site HTTP 200 through the local `--resolve` path. A failure removes only the
-units and timer state created by that run; an already installed pinned unit is
-left alone.
+site HTTP 200 through the local `--resolve` path. Running `--apply` on an applied
+install repeats the service and login checks. A failure removes only the units
+and boot enablement created by that run; an installed pinned unit is left alone
+and a timer that was already active stays active.
+
+The media CLI takes no arguments (`--help` included): it exits `64` with a usage
+line before loading WordPress. The service treats only `75` (another pass holds
+a lock) as a skip; a container lock that cannot be opened or locked exits `1`
+with `media-lock-failed`.
 
 The installer accepts only these exact unit bytes (the files in this
 directory, unchanged):
 
 | Unit | SHA-256 |
 |---|---|
-| `bakata-bcc-media.service` | `783e02001abbe1304c37f8598851ff08f5c9009084c2eb72bd96860dcfcad1c1` |
+| `bakata-bcc-media.service` | `7782dac5d0d8728f58ef81c474abdbcd0479c7e388611788aaded27bd355417f` |
 | `bakata-bcc-media.timer` | `6734e6ef24dc3334ae0238bfe7d76c830f87e34ab6766abd0db650317dfa2bb6` |
 
 Run `--check` before `--apply`. `--check` is read-only and takes no lock;

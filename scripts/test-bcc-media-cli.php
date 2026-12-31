@@ -12,9 +12,9 @@ function media_cli_ok(bool $condition, string $label): void
 }
 
 /** @return array{int,string,string} */
-function media_cli_run(string $entry, array $extra = []): array
+function media_cli_run(string $entry, array $extra = [], array $args = []): array
 {
-    $command = [PHP_BINARY, '-d', 'display_errors=0', ...$extra, $entry];
+    $command = [PHP_BINARY, '-d', 'display_errors=0', ...$extra, $entry, ...$args];
     $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
     if (!is_resource($process)) {
         throw new RuntimeException('Could not start the CLI.');
@@ -182,6 +182,17 @@ namespace Bakata\\Core\\WhatsApp {
 [$rc, $out, $err] = media_cli_run($entry);
 media_cli_ok($rc === 75 && trim($out) === '{"skipped":"lease"}' && $err === '', "the lease result exits 75 with JSON (rc=$rc out=$out err=$err)");
 media_cli_ok(is_file($runtime($base)), 'the lease result came from Runtime::runMedia');
+
+// 6. Any argument is a usage error, refused before wp-load: asking for help must never run a real pass.
+[$base, $entry] = $newCase('arguments');
+media_cli_write($base . '/wp-load.php', "<?php
+file_put_contents(" . var_export($loaded($base), true) . ", 'loaded');
+");
+foreach ([['--help'], ['extra']] as $args) {
+    [$rc, $out, $err] = media_cli_run($entry, [], $args);
+    media_cli_ok($rc === 64 && $out === '' && $err === "usage: php bcc-media.php (no arguments)\n", "{$args[0]} is a usage error (rc=$rc out=$out err=$err)");
+}
+media_cli_ok(!file_exists($loaded($base)), 'arguments are refused before wp-load');
 
 $wipe($root);
 echo "BCC media CLI: OK\n";

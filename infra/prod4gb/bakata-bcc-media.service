@@ -8,6 +8,6 @@ Type=oneshot
 UMask=0077
 # Older releases have no CLI entry. Do not bootstrap WordPress or start WP-Cron in that case.
 # The PHP lock outlives the host client: a timed-out docker exec must not release it.
-ExecStart=:/usr/bin/flock -n -E 75 /run/lock/bakata-bcc-media.lock /usr/bin/docker exec -u www-data bakata-cutover-wp php -d display_errors=0 -r '$lock = fopen(sys_get_temp_dir() . "/bakata-bcc-media.lock", "c"); if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) { exit(75); } $entry = "/var/www/html/wp-content/plugins/bakata-core/bin/bcc-media.php"; if (file_exists($entry)) { require $entry; }'
+ExecStart=:/usr/bin/flock -n -E 75 /run/lock/bakata-bcc-media.lock /usr/bin/docker exec -u www-data bakata-cutover-wp php -d display_errors=0 -r '$lock = @fopen(sys_get_temp_dir() . "/bakata-bcc-media.lock", "c"); $busy = 0; if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB, $busy)) { if ($busy) { exit(75); } fwrite(STDERR, "media-lock-failed\n"); exit(1); } $entry = "/var/www/html/wp-content/plugins/bakata-core/bin/bcc-media.php"; if (file_exists($entry)) { require $entry; }'
 SuccessExitStatus=75
 TimeoutStartSec=90s

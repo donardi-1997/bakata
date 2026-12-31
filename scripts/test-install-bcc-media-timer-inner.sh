@@ -18,7 +18,7 @@ echo "$*" >> $SD/calls.log
 case "$1" in
   daemon-reload) [ "${FAIL:-}" = reload ] && exit 1; exit 0 ;;
   enable) [ "${FAIL:-}" = enable ] && exit 1; rm -f $SD/enabled-runtime; touch $SD/enabled $SD/active; exit 0 ;;
-  disable) [ "${FAIL:-}" = disable ] && exit 1; rm -f $SD/enabled $SD/active; exit 0 ;;
+  disable) [ "${FAIL:-}" = disable ] && exit 1; rm -f $SD/enabled; [[ "$*" == *--now* ]] && rm -f $SD/active; exit 0 ;;
   stop) [[ "$2" == *.timer ]] && rm -f $SD/active; exit 0 ;;
   start) [[ "$2" == *.timer ]] && { rm -f $SD/timer-failed; touch $SD/active; exit 0; }
          [ "${FAIL:-}" = slow ] && sleep 4
@@ -82,7 +82,7 @@ staged() { ls -A $U | grep -q '\.tmp'; }
 pristine() { ! staged && [ ! -e $U/$SVC ] && [ ! -e $U/$TMR ] && [ ! -e $SD/enabled ] && [ ! -e $SD/active ]; }
 
 # Pins and the frozen units
-t '[ "$SERVICE_SHA" = 783e02001abbe1304c37f8598851ff08f5c9009084c2eb72bd96860dcfcad1c1 ]' "service unit hash is the reviewed one"
+t '[ "$SERVICE_SHA" = 7782dac5d0d8728f58ef81c474abdbcd0479c7e388611788aaded27bd355417f ]' "service unit hash is the reviewed one"
 t '[ "$TIMER_SHA" = 6734e6ef24dc3334ae0238bfe7d76c830f87e34ab6766abd0db650317dfa2bb6 ]' "timer unit hash is the reviewed one"
 t '[ "$(grep -m1 "^  SERVICE_SHA=" /work/install-bcc-media-timer.sh | cut -d= -f2)" = "$SERVICE_SHA" ] && [ "$(grep -m1 "^  TIMER_SHA=" /work/install-bcc-media-timer.sh | cut -d= -f2)" = "$TIMER_SHA" ]' "the installer pins exactly the units next to it"
 t '[ "$(sha256sum /work/bakata-wp-cron.service | cut -d" " -f1)" = 3d46338062335a9d5b83177768f0d9f7ed3e168087e300d4c5840127096a7bd6 ] && [ "$(sha256sum /work/bakata-wp-cron.timer | cut -d" " -f1)" = 839708c5ad779eb63561c509b523bd8c754286b5776e2543db2f74540251bc90 ]' "the WP-Cron units are the ones the WP-Cron installer pins"
@@ -103,6 +103,17 @@ t 'grep -q "^start $SVC$" $SD/calls.log && [ "$(grep -c "^start " $SD/calls.log)
 t '! grep -q "exec" $R/docker.log' "the installer never runs a command in the container"
 run --apply; t '[ $RC = 0 ] && grep -q "already applied" $OUT' "second apply changes nothing"
 run --check; t 'grep -q "already applied" $OUT' "check says already applied"
+# S4: present units and an active timer do not prove an earlier apply passed its checks.
+for f in result login; do
+  fresh; run --apply; before=$(sha256sum $U/$SVC $U/$TMR); export FAIL=$f; run --apply; unset FAIL
+  t '[ $RC = 1 ] && ! grep -q "already applied" $OUT && [ -e $SD/enabled ] && [ -e $SD/active ] && [ "$(sha256sum $U/$SVC $U/$TMR)" = "$before" ] && ! staged && wpcron_intact' "a retry on a present install repeats the $f check (rc=$RC)"
+done
+# S2: a failed repair leaves a previously running timer running, whatever its boot enablement was.
+for boot in enabled disabled; do
+  fresh; run --apply; rm -f $U/$SVC; [ $boot = enabled ] || rm -f $SD/enabled; export FAIL=login; run --apply; unset FAIL
+  t '[ $RC = 1 ] && [ -e $SD/active ] && [ ! -e $U/$SVC ] && cmp -s $U/$TMR /work/bakata-bcc-media.timer && ! staged && wpcron_intact' "a failed repair keeps the running timer ($boot)"
+  t "[ $boot = enabled ] && [ -e $SD/enabled ] || { [ $boot = disabled ] && [ ! -e $SD/enabled ]; }" "a failed repair keeps boot enablement ($boot)"
+done
 for f in lint reload enable run result login mvtimer timerdown; do
   fresh; export FAIL=$f; run --apply; rc=$RC; unset FAIL
   case $f in lint) want=5; t 'pristine && wpcron_intact' "failure at $f touches nothing";; *) want=1; t 'pristine && wpcron_intact' "failure at $f leaves no units and no timer";; esac

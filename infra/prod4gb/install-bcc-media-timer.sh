@@ -6,8 +6,10 @@
 # The two units travel next to this script and must be exactly the versions pinned below.
 #   --check     read-only: pins, lint, what is installed, whether the timer is active
 #   --apply     installs the units, reloads systemd, enables the timer, runs the service ONCE and requires
-#               Result=success, then confirms the timer is active and the site still answers 200.
-#               Any failure removes only what this run installed and preserves existing boot enablement.
+#               Result=success, then confirms the timer is active and the site still answers 200. An applied install
+#               repeats those checks, because an earlier run may have been interrupted before them.
+#               Any failure removes only what this run installed, preserves existing boot enablement and leaves a
+#               timer that was already running as it was.
 #   --rollback  stops and removes only the media timer and service, and only if they are the pinned versions.
 #               bakata-wp-cron and every other unit are never touched.
 #
@@ -43,7 +45,7 @@ else
   WP=bakata-cutover-wp
   UNITS=/etc/systemd/system
   LOCK=/run/lock/bakata-candidate-ops.lock
-  SERVICE_SHA=783e02001abbe1304c37f8598851ff08f5c9009084c2eb72bd96860dcfcad1c1
+  SERVICE_SHA=7782dac5d0d8728f58ef81c474abdbcd0479c7e388611788aaded27bd355417f
   TIMER_SHA=6734e6ef24dc3334ae0238bfe7d76c830f87e34ab6766abd0db650317dfa2bb6
 fi
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -64,7 +66,7 @@ unit_state() { # $1 name  $2 pin
 }
 APPLYING=0
 # What THIS run put in place, so a failed run removes only that (rollback removes both).
-RM_SVC=1; RM_TMR=1; DISABLE_TMR=1; KEEP_ENABLED=0
+RM_SVC=1; RM_TMR=1; DISABLE_TMR=1; KEEP_ENABLED=0; WAS_ACTIVE=0
 cleanup() { rm -f -- "$UNITS/.$SVC.tmp" "$UNITS/.$TMR.tmp"; }
 acquire_lock() { exec 9>>"$LOCK" || { echo "cannot open lock" >&2; exit 6; }; flock -n -x 9 || { echo "another operation holds the lock; aborting" >&2; exit 6; }; }
 get() { curl -sS --max-time 30 -w '\n%{http_code}' --resolve bakata.store:443:127.0.0.1 "https://bakata.store$1" 2>/dev/null || printf '\n000'; }
@@ -90,7 +92,11 @@ launcher_stopped() {
 # stop the timer: deleting the files of a timer that is still loaded would only hide it.
 undo() {
   echo "undoing what this run installed" >&2
-  if [ "$DISABLE_TMR" = 1 ]; then
+  if [ "$DISABLE_TMR" = 1 ] && [ "$WAS_ACTIVE" = 1 ]; then
+    # The timer was already running before this run: it keeps running; only the enablement added here is dropped.
+    [ "$KEEP_ENABLED" = 1 ] || systemctl disable "$TMR" >/dev/null 2>&1 ||
+      { echo "could not restore the timer enablement; units left in place" >&2; return 1; }
+  elif [ "$DISABLE_TMR" = 1 ]; then
     if [ "$KEEP_ENABLED" = 1 ]; then systemctl stop "$TMR" >/dev/null 2>&1 || true
     else systemctl disable --now "$TMR" >/dev/null 2>&1 || true; fi
     systemctl stop "$SVC" >/dev/null 2>&1 || true
@@ -143,7 +149,18 @@ fi
 [ "$(sha "$HERE/$PKG_SVC")" = "$SERVICE_SHA" ] && [ "$(sha "$HERE/$PKG_TMR")" = "$TIMER_SHA" ] || { echo "the units are not the versions this script expects" >&2; exit 2; }
 [ "$S1" != different ] && [ "$S2" != different ] || { echo "an installed unit is different from the pinned one; stopping" >&2; exit 2; }
 [ "$(docker inspect -f '{{.State.Running}}' "$WP" 2>/dev/null || true)" = true ] || { echo "the WordPress container is not running; stopping" >&2; exit 2; }
-if [ "$S1$S2" = samesame ] && timer_on; then echo "already applied; nothing to do"; exit 0; fi
+# One run now. On a release without the media CLI this is a successful no-op, not a processing guarantee.
+smoke() {
+  systemctl start "$SVC" || fail "the first run of the service failed"
+  [ "$(systemctl show -p Result --value "$SVC")" = success ] || fail "the service did not end in success"
+  timer_on || fail "the timer is not enabled and active"
+  out=$(get /wp-login.php); [ "${out##*$'\n'}" = 200 ] || fail "login answered ${out##*$'\n'}"
+}
+# Present units and an active timer do not prove an earlier apply reached its checks, so they are repeated.
+if [ "$S1$S2" = samesame ] && timer_on; then
+  RM_SVC=0; RM_TMR=0; DISABLE_TMR=0
+  smoke; echo "already applied; the service and login checks passed again"; exit 0
+fi
 lint || { echo "the units failed systemd-analyze verify; nothing changed" >&2; exit 5; }
 
 # A retry does not own persistent enablement. An active timer may need its missing service repaired.
@@ -158,6 +175,7 @@ if [ "$S2" = same ]; then
     disabled|enabled-runtime) ;;
     *) echo "cannot verify existing timer enablement; nothing changed" >&2; exit 2 ;;
   esac
+  [ "$(systemctl is-active "$TMR" 2>/dev/null || true)" != active ] || WAS_ACTIVE=1
 fi
 RM_SVC=0; RM_TMR=0; DISABLE_TMR=0
 APPLYING=1
@@ -168,10 +186,6 @@ DISABLE_TMR=1
 systemctl daemon-reload || fail "daemon-reload failed"
 if [ "$KEEP_ENABLED" = 1 ]; then systemctl start "$TMR" || fail "starting the already enabled timer failed"
 else systemctl enable --now "$TMR" || fail "enabling the timer failed"; fi
-# One run now. On a release without the media CLI this is a successful no-op, not a processing guarantee.
-systemctl start "$SVC" || fail "the first run of the service failed"
-[ "$(systemctl show -p Result --value "$SVC")" = success ] || fail "the service did not end in success"
-timer_on || fail "the timer is not enabled and active"
-out=$(get /wp-login.php); [ "${out##*$'\n'}" = 200 ] || fail "login answered ${out##*$'\n'}"
+smoke
 APPLYING=0
 echo "applied: the media timer runs every minute and the first run succeeded (a release without bin/bcc-media.php only no-ops)"

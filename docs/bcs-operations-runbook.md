@@ -192,7 +192,9 @@ está instalado en el host**.
 
 - El pase de medios usa su propio lease `media:lease` (150 s, con dueño) y los bloqueos de la unidad
   candidata; no toma `worker:lease` ni espera al worker, y libera solo su propio lease. Si otra
-  pasada de medios lo tiene, sale con 75. No toca inbox, automatizaciones, outbox ni campañas y no
+  pasada de medios lo tiene, sale con 75; si el bloqueo del contenedor no se puede abrir o tomar, la
+  unidad falla con 1 (`media-lock-failed`). La entrada no admite argumentos (tampoco `--help`):
+  muestra el uso y sale con 64 antes de cargar WordPress. No toca inbox, automatizaciones, outbox ni campañas y no
   envía mensajes. Sin `BAKATA_BCC_ACCESS_TOKEN` no gasta intentos; el interruptor de emergencia
   detiene las descargas antes de tomar el lease.
 - Imágenes, audios, videos, documentos y stickers quedan en

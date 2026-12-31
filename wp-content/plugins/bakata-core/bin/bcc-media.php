@@ -6,13 +6,19 @@ declare(strict_types=1);
  *
  * Command line only: no HTTP and no WP-Cron. It never sends anything and leaves inbox, automations, outbox and
  * campaigns alone. Prints one JSON line of counts (no file names, no addresses, no tokens).
- * Exit codes: 0 pass done (or the kill switch is on), 1 failure, 64 not a command line, 69 WordPress or plugin missing,
- * 75 another media pass holds the lease, 78 WP-Cron was enabled by the caller or the loaded configuration did not
+ * Usage: php bcc-media.php (no arguments; anything else, --help included, is refused before WordPress loads).
+ * Exit codes: 0 pass done (or the kill switch is on), 1 failure, 64 not a command line or usage error,
+ * 69 WordPress or plugin missing, 75 another media pass holds the lease, 78 WP-Cron was enabled by the caller or the loaded configuration did not
  * keep it disabled.
  */
 
 if (PHP_SAPI !== 'cli') {
     fwrite(STDERR, "cli-required\n");
+    exit(64);
+}
+
+if (count($_SERVER['argv'] ?? []) > 1) {
+    fwrite(STDERR, "usage: php bcc-media.php (no arguments)\n");
     exit(64);
 }
 

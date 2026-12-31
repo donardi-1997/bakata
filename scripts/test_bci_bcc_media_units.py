@@ -63,6 +63,17 @@ class MediaUnits(unittest.TestCase):
             self.assertEqual(run(), (17, 'media entry\n', ''))
 
     @unittest.skipUnless(php, 'PHP CLI is required for the lock contract')
+    def test_lock_setup_failure_is_an_error_not_contention(self):
+        with tempfile.TemporaryDirectory() as temp:
+            body = self.command()[-1]
+            unopenable = body.replace('sys_get_temp_dir()', repr((Path(temp) / 'absent').as_posix()))
+            unlockable = body.replace('sys_get_temp_dir() . "/bakata-bcc-media.lock"', '"php://memory"')
+            for broken in (unopenable, unlockable):
+                result = subprocess.run([self.php, '-d', 'display_errors=0', '-r', broken],
+                                        capture_output=True, text=True, check=False, timeout=10)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (1, '', 'media-lock-failed\n'))
+
+    @unittest.skipUnless(php, 'PHP CLI is required for the lock contract')
     def test_container_lock_outlives_host_client(self):
         with tempfile.TemporaryDirectory() as temp:
             entry = Path(temp) / 'entry.php'
