@@ -8,6 +8,8 @@ private `172.26.7.217`, SSM `mi-00a0a0f9c8820db5c`) on 2026-12-15.
 | `bakata-prod-health` | `/usr/local/sbin/bakata-prod-health` | Read-only evidence producer. Writes `/var/lib/bakata/status/current.json` (`bakata-prod-health-v1`) and `/var/lib/bakata/status/host-evidence.json` (existing `bakata-control-host-v1` contract, ≤2048 bytes). |
 | `bakata-prod-health.service` / `.timer` | `/etc/systemd/system/` | Runs the health producer every 2 minutes and keeps the local evidence documents. Control's S3 publication is owned by A2's `bakata-control-host.timer`. |
 | `bakata-prod-backup` | `/usr/local/sbin/bakata-prod-backup` | Verified local backup matching the existing candidate contract: `database.sql.gz`, `wordpress.tar.gz`, `SHA256SUMS`, `receipt.json`, plus `restore-drill-receipt.json` when a drill is recorded in the same run (a drill is a separate manual step; never fabricated). `receipt.json` keeps the legacy prod4gb fields (`producer_schema`, `created`, `host`, `source_commit`, `wp`, `db_client`, `db_tables_in_dump`, `wp_files_in_tar`, `containers`, `offhost`) and also carries the collector contract: `schema` `bakata-remote-backup-v1`, `candidate` `bakata-prod-4gb`, `backup` `backup-<UTCts>`, and per-object `{bytes, sha256, version}` (payload hashes from the actual bytes; `version` is the pre-upload marker `"null"` on-host because the producer runs before any upload). |
+| `install-backup-exclusion.sh` | operator-run on the host | Owner step that makes the installed `bakata-prod-backup` leave `wp-content/bakata-private-media` out (`check`, `apply`, `rollback`). See below. |
+| `commerce-proxy-add-meta.sh`, `commerce-proxy-add-media.sh` | operator-run on the host | Owner steps that add `graph.facebook.com`, then `lookaside.fbsbx.com`, to the running commerce proxy image (`check`, `apply`, `rollback`). |
 | `bakata-prod-backup.service` / `.timer` | `/etc/systemd/system/` | Daily backup at 08:30 UTC with a randomized delay. |
 | `bakata-action-scheduler.service` / `.timer` | `/etc/systemd/system/` | Runs the WooCommerce Action Scheduler queue every minute as `www-data` inside the WordPress container (`docker exec`, one runner at a time via `flock`). WP-Cron is not driven by traffic here (the storefront is gated and `next_cron` was `none`), so without this timer scheduled actions pile up past due and WooCommerce shows the "Action Scheduler: past-due actions" notice. |
 | `bakata-wp-cron.service` / `.timer` | **not installed yet** (`/etc/systemd/system/`) | Runs due WP-Cron events every minute. Needed because `DISABLE_WP_CRON=true` was set in `wp-config.php` on 2026-12-23: without it the analytics and WhatsApp retention events, and any other event outside Action Scheduler, never run. Install before opening the store. |
@@ -119,6 +121,29 @@ health and backup units fail closed.
 `bakata-wp-proxy.service` must not be started while the transient
 `cutover-wp-proxy.service` still owns `127.0.0.1:8080`; it is enabled now and
 takes over on the next boot or coordinated proxy restart.
+
+## Private WhatsApp media
+
+The files that customers send live in `wp-content/bakata-private-media`. They are
+deleted with the chat and after 180 days, so neither backup producer copies them
+(`bakata-prod-backup` here and `scripts/bakata_prod_backup.py`, which travels with
+the release tools). A restore therefore brings back no media files. Lightsail disk
+snapshots still include them.
+
+Releases do not reinstall the daily script or rebuild the proxy image. Before the
+release that stores media, the owner runs both steps as root, in this order:
+copy each file to the host, verify its sha256, then
+`bash -c '. <file>; mediaproxy check'` (`commerce-proxy-add-media.sh`, needs the
+Meta step) and `bash -c '. <file>; backupexclude check'`
+(`install-backup-exclusion.sh`); run `apply` after a good `check`. Do not invoke
+`bakata-prod-backup` by hand during rollout; use its systemd service. A replacement
+may be installed while the old backup finishes. If apply or check says `NO LISTO`,
+do not release: wait for `bakata-prod-backup.service` to become inactive and repeat
+`backupexclude check`. Release only after it reports `YA excluye` with exit 0.
+Rolling back the backup step makes the daily backup copy the media again.
+
+Rehearsals: `scripts/test-commerce-proxy-add-media.sh` and
+`scripts/test-install-backup-exclusion.sh`.
 
 ## External dependencies still pending
 

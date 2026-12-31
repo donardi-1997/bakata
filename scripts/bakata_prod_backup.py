@@ -116,8 +116,18 @@ def container_running(name=WP):
 
 
 def archive_wordpress(target, volume_data):
-    run("tar", "-C", str(volume_data), "-czf", str(target), ".", timeout=600,
-        stdout=subprocess.DEVNULL)
+    # Private WhatsApp media is deleted with its chat and after 180 days; a
+    # backup copy would outlive both.
+    version = run("tar", "--version").stdout
+    private_path = "./wp-content/bakata-private-media"
+    if version.startswith(b"tar (GNU tar)"):
+        exclusion = ("--anchored", "--exclude=" + private_path)
+    elif version.startswith(b"bsdtar "):
+        exclusion = ("--exclude=^" + private_path,)
+    else:
+        raise BackupError("unsupported-wordpress-archive-tar")
+    run("tar", "-C", str(volume_data), *exclusion, "-czf", str(target), ".",
+        timeout=600, stdout=subprocess.DEVNULL)
 
 
 def backup(*, now=None, root=ROOT, lock=LOCK, marker=MARKER, volume_data=None):
