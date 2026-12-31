@@ -12,7 +12,9 @@ private `172.26.7.217`, SSM `mi-00a0a0f9c8820db5c`) on 2026-12-15.
 | `commerce-proxy-add-meta.sh`, `commerce-proxy-add-media.sh` | operator-run on the host | Owner steps that add `graph.facebook.com`, then `lookaside.fbsbx.com`, to the running commerce proxy image (`check`, `apply`, `rollback`). |
 | `bakata-prod-backup.service` / `.timer` | `/etc/systemd/system/` | Daily backup at 08:30 UTC with a randomized delay. |
 | `bakata-action-scheduler.service` / `.timer` | `/etc/systemd/system/` | Runs the WooCommerce Action Scheduler queue every minute as `www-data` inside the WordPress container (`docker exec`, one runner at a time via `flock`). WP-Cron is not driven by traffic here (the storefront is gated and `next_cron` was `none`), so without this timer scheduled actions pile up past due and WooCommerce shows the "Action Scheduler: past-due actions" notice. |
-| `bakata-wp-cron.service` / `.timer` | **not installed yet** (`/etc/systemd/system/`) | Runs due WP-Cron events every minute. Needed because `DISABLE_WP_CRON=true` was set in `wp-config.php` on 2026-12-23: without it the analytics and WhatsApp retention events, and any other event outside Action Scheduler, never run. Install before opening the store. |
+| `bakata-wp-cron.service` / `.timer` | `/etc/systemd/system/` | Runs due WP-Cron events every minute when `DISABLE_WP_CRON=true`. See `docs/production.md` for the observed host state. |
+| `bakata-bcc-media.service` / `.timer` | **Candidate only; do not install yet** | Runs the private attachment CLI independently of WP-Cron. A release without `bakata-core/bin/bcc-media.php` is a no-op. The media CLI, installer rehearsal, backup exclusion and proxy verification are required before rollout. |
+| `install-bcc-media-timer.sh` | **Candidate only; not installed by this repository** | Root-only idempotent installer for the two media units, with `--check`, `--apply` and `--rollback`. Pins the exact bytes below, takes the shared operations lock, publishes atomically, and never touches the WP-Cron units. See [Independent media timer](#independent-media-timer-candidate). |
 | `bakata-wp-proxy.service` | `/etc/systemd/system/` | Permanent replacement for the transient `cutover-wp-proxy.service`. Resolves the WordPress container IP on its primary network (`bakata-cutover-net-v1`) at start, so it survives container re-creation and reboot. |
 | `enable-catalog-proxy.sh` | operator-run on the host | Idempotent, backed-up and linted enablement of `BAKATA_COMMERCE_PROXY_CONFIG` in `wp-config.php`, with `--check`, `--apply` and `--rollback [--allow-unpinned]`. `--apply` verifies the login smoke (HTTP 200) plus the C1 transport+wiring smoke, and automatically restores the previous backup if the post-replace lint, the graceful reload or either smoke fails; `--rollback` verifies the backup's persisted `.sha256` pin (or an explicit `--allow-unpinned` when no pinned candidate exists) and rechecks final lint, graceful and login after restoring. Temporary candidate/rollback files are removed on every exit of the mutating routes. Run only after the client mount exists. |
 
@@ -144,6 +146,63 @@ Rolling back the backup step makes the daily backup copy the media again.
 
 Rehearsals: `scripts/test-commerce-proxy-add-media.sh` and
 `scripts/test-install-backup-exclusion.sh`.
+
+### Independent media timer (candidate)
+
+`infra/prod4gb/install-bcc-media-timer.sh` is the candidate installer for the
+independent media timer. It is not run by a release and nothing in this
+repository installs it or makes it active. `--apply` refuses a host other than
+the production hostname, a non-root caller, unpinned package bytes, an already
+installed unit that differs from the pin, a lint failure, or a stopped
+WordPress container. It then installs/enables the timer, runs the service once
+and requires `Result=success`, confirms the timer is active, and requires
+site HTTP 200 through the local `--resolve` path. Running `--apply` on an applied
+install repeats the service and login checks. A failure removes only the units
+and boot enablement created by that run; an installed pinned unit is left alone
+and a timer that was already active stays active.
+
+The media CLI takes no arguments. It exits `64` with a usage line before loading
+WordPress if given arguments (including `--help`) or if PHP does not expose the
+argument count. The service treats only `75` (another pass holds
+a lock) as a skip; a container lock that cannot be opened or locked exits `1`
+with `media-lock-failed`.
+
+The installer accepts only these exact unit bytes (the files in this
+directory, unchanged):
+
+| Unit | SHA-256 |
+|---|---|
+| `bakata-bcc-media.service` | `7782dac5d0d8728f58ef81c474abdbcd0479c7e388611788aaded27bd355417f` |
+| `bakata-bcc-media.timer` | `6734e6ef24dc3334ae0238bfe7d76c830f87e34ab6766abd0db650317dfa2bb6` |
+
+Run `--check` before `--apply`. `--check` is read-only and takes no lock;
+`--apply` and `--rollback` take `/run/lock/bakata-candidate-ops.lock`
+non-blocking and exit `6` when another operation holds it. Unit publication is
+a temporary file followed by `mv`. Exit `2` covers usage, host/root and
+safety refusals; exit `5` is a `systemd-analyze verify` failure; exit `1` is
+an operational failure after the checks.
+
+**Old-release no-op.** On a release whose running container has no
+`wp-content/plugins/bakata-core/bin/bcc-media.php`, the service exits `0` without
+bootstrapping WordPress, starting WP-Cron, or taking the queue. That is a
+successful no-op, not proof that attachments were processed. Attachments are
+taken only once the media-aware release is running in the same container.
+
+**Rollback limits.** `--rollback` stops and disables the host launcher and
+removes only the media units, after systemd positively reports the timer
+disabled/stopped and the service stopped. It does not necessarily kill an
+orphaned PHP process already running in the container; the container-side
+`flock` is what keeps runs serialized. It does not drain the queue: pending
+attachments stay pending. `bakata-wp-cron.service/.timer` and their state are
+never named or changed.
+
+Before a future apply, complete the proxy and backup-exclusion owner steps
+above; the installer does not prove those prerequisites. Its rehearsal,
+`scripts/test-install-bcc-media-timer.sh`, runs in a disposable Ubuntu
+container with `systemctl`, `docker` and `curl` shims. It uses no live systemd
+or host and verifies, among other cases, first-run cleanup, timer-inactive
+failure, rollback, unit hashes, absence of WP-Cron invocation, and unchanged
+WP-Cron unit files.
 
 ## External dependencies still pending
 

@@ -71,8 +71,7 @@ final class Runtime
     public static function worker(Store $store,Config $config,Policy $policy,Clock $clock,?Dispatcher $dispatcher=null,?WorkflowEngine $workflows=null): Worker
     {
         $workflows??=self::workflows($store,$config,$policy);
-        return new Worker($store,self::inboundProcessor($store,$config,$policy,$workflows),$dispatcher,$clock,$workflows,self::campaigns($store,$config,$policy),
-            MediaLibrary::fromWordPress($store),$config->hasSecret('ACCESS_TOKEN')?new CloudApi($config,new WpHttpTransport()):null);
+        return new Worker($store,self::inboundProcessor($store,$config,$policy,$workflows),$dispatcher,$clock,$workflows,self::campaigns($store,$config,$policy));
     }
 
     public static function campaigns(Store $store,Config $config,Policy $policy): Marketing
@@ -127,6 +126,19 @@ final class Runtime
         $result=self::worker($store,$config,$policy,$clock,$dispatcher)->run();
         if(($result['inbox_failed']??0)>0||($result['errors']??[])!==[]||(($result['recovered']['ambiguous']??0)>0))do_action('bakata_bcc_worker_attention',$result);
         return $result;
+    }
+
+    /**
+     * Command-line entry point for received files: one bounded pass under its own lease, sending nothing. Store and
+     * library are built once here. Without an access token files wait and no attempt is spent.
+     */
+    public static function runMedia(): array
+    {
+        if(!isset($GLOBALS['wpdb']))return ['skipped'=>'no_database'];
+        $db=new WpdbDb($GLOBALS['wpdb']);$config=Config::fromWordPress();
+        (new Migrator($db))->migrate();
+        $store=new Store($db,new SystemClock(),$config);
+        return MediaLibrary::fromWordPress($store)->run($config->hasSecret('ACCESS_TOKEN')?new CloudApi($config,new WpHttpTransport()):null);
     }
 
     public static function cronSchedules(array $schedules): array
