@@ -210,7 +210,7 @@ final class WpdbDb extends SqlDb
  */
 final class Schema
 {
-    public const VERSION = 2;
+    public const VERSION = 3;
 
     /** @return array<string,array{cols:array<string,string>,unique?:list<list<string>>,index?:list<list<string>>}> */
     public static function v1(): array
@@ -280,6 +280,16 @@ final class Schema
         ];
     }
 
+    /** Files received from customers, see MediaLibrary. @return array<string,array{cols:array<string,string>,unique?:list<list<string>>,index?:list<list<string>>}> */
+    public static function v3(): array
+    {
+        return [
+            'media_files' => ['cols' => ['id' => 'pk', 'message_id' => 'n', 'contact_id' => 'n', 'file' => 's:64', 'mime' => 's:100', 'size' => 'n',
+                'sha256' => 's:64', 'status' => 's:16', 'attempts' => 'n', 'next_attempt_at' => 'n', 'created_at' => 'n', 'updated_at' => 'n'],
+                'unique' => [['message_id'], ['file']], 'index' => [['status', 'next_attempt_at'], ['contact_id']]],
+        ];
+    }
+
     /** @param array{cols:array<string,string>,unique?:list<list<string>>,index?:list<list<string>>} $def @return list<string> */
     public static function ddl(Db $db, string $name, array $def, string $collate = ''): array
     {
@@ -335,7 +345,8 @@ final class Migrator
             $this->db->exec('CREATE TABLE IF NOT EXISTS ' . $meta . ' (k VARCHAR(64) NOT NULL PRIMARY KEY, v TEXT NULL)'
                 . ($mysql ? ' ENGINE=InnoDB ' . $this->collate : ''));
             $current = $this->version();
-            $migrations = [1 => fn() => $this->create(Schema::v1()), 2 => fn() => $this->create(Schema::v2())];
+            $migrations = [1 => fn() => $this->create(Schema::v1()), 2 => fn() => $this->create(Schema::v2()),
+                3 => fn() => $this->create(Schema::v3())];
             foreach ($migrations as $version => $apply) {
                 if ($version <= $current) { continue; }
                 $apply();
@@ -549,6 +560,19 @@ final class Store
             }
         }
         return $id;
+    }
+
+    /** Notes the file of a received message so the worker copies it. Without a usable Meta id there is nothing to copy. */
+    public function queueMedia(int $messageId, int $contactId, string $type, mixed $media): void
+    {
+        $mediaId = is_array($media) ? (string) ($media['id'] ?? '') : '';
+        if (!in_array($type, ['image', 'audio', 'video', 'document', 'sticker'], true) || preg_match('/\A\d{5,30}\z/', $mediaId) !== 1) {
+            return;
+        }
+        $now = $this->now();
+        $this->db->insert('media_files', ['message_id' => $messageId, 'contact_id' => $contactId, 'file' => bin2hex(random_bytes(16)),
+            'mime' => mb_substr((string) ($media['mime_type'] ?? ''), 0, 100), 'status' => 'pending', 'next_attempt_at' => $now,
+            'created_at' => $now, 'updated_at' => $now], true);
     }
 
     /** @return list<array<string,mixed>> */

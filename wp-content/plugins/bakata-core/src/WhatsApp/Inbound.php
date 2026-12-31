@@ -74,6 +74,7 @@ final class InboundProcessor
             try{$this->campaigns?->showInChat($conversation);}catch(\Throwable $e){$this->store->audit('system','campaign.show_error','contact',(string)$contact['id'],['class'=>get_class($e)]);}
             $text=(string)($event['text']??''); $preference=$text!==''?$this->policy->handleInbound((int)$contact['id'],$text):null;
             $messageId=$this->store->addMessage($conversation,'in',(string)($event['type']??'unsupported'),$text===''?null:$text,'customer',$event['wamid']??null,$event['media']??null,null,'received',$this->receivedAt($event,$job));
+            if($messageId>0)$this->store->queueMedia($messageId,(int)$contact['id'],(string)($event['type']??''),$event['media']??null);
             // A pending CSAT survey consumes the whole-message rating; no AI reply is needed.
             $rated=$this->satisfaction!==null&&$this->satisfaction->record((int)$conversation['id'],$text)!==null;
             $state=compact('contact','conversation','text','preference','rated','messageId');
