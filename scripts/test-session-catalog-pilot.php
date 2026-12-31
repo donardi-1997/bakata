@@ -529,7 +529,7 @@ namespace {
             'provider_with_second'=>static function(array &$s): void {$s['deferred_attempt']['phase']='provider-unconfirmed';},
             'code_outside_provider'=>static function(array &$s): void {$s['deferred_attempt']['code']='transport';},
             'second_grant_mismatch'=>static function(array &$s): void {$s['deferred_attempt']['second']['grant']=str_repeat('f',64);},
-            'started_future'=>static function(array &$s): void {$s['deferred_attempt']['started_at']=time()+1;},
+            'started_future'=>static function(array &$s): void {$s['deferred_attempt']['started_at']=time()+3600;},
             'deferred_digest_mismatch'=>static function(array &$s): void {$s['deferred_attempt']['deferred_sha256']=str_repeat('f',64);},
         ];
         foreach($mutations as $name=>$mutate){$s=$valid;$mutate($s);resetCompletionGlobals($s);request('status',[],false);}
@@ -1139,7 +1139,7 @@ namespace {
             'stage_grant_mismatch'=>static function(array &$x): void {$x['blocked_attempt']['stage']['grant']=str_repeat('f',64);},
             'stage_short'=>static function(array &$x): void {$x['blocked_attempt']['stage']['ids']=array_slice($x['blocked_attempt']['stage']['ids'],0,9);$x['blocked_attempt']['stage']['rows']=array_slice($x['blocked_attempt']['stage']['rows'],0,9);},
             'stage_order'=>static function(array &$x): void {$x['blocked_attempt']['stage']['ids'][1]=$x['blocked_attempt']['stage']['ids'][0];},
-            'started_future'=>static function(array &$x): void {$x['blocked_attempt']['started_at']=time()+1;},
+            'started_future'=>static function(array &$x): void {$x['blocked_attempt']['started_at']=time()+3600;},
             'blocked_digest_mismatch'=>static function(array &$x): void {$x['blocked_attempt']['blocked_sha256']=str_repeat('f',64);},
             'page_not_blocked'=>static function(array &$x): void {$x['blocked_attempt']['page']=609;},
             'page_covered'=>static function(array &$x): void {$x['blocked_attempt']['page']=607;},
