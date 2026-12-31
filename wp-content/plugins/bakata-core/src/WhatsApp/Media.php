@@ -2,8 +2,11 @@
 declare(strict_types=1);
 namespace Bakata\Core\WhatsApp;
 
+/** The private folder could not be prepared or written. */
+final class MediaStorageException extends \RuntimeException {}
+
 /**
- * Private copy of the files customers send. Meta keeps them for 7 days, so the media command takes a copy on receipt.
+ * Private copy of the files the team sends (stored at once, see `keep`) and of the files customers send. Meta keeps them for 7 days, so the media command takes a copy on receipt.
  *
  * The message worker leaves every download to the independent media pass (`MediaLibrary::run`), which has its own lease.
  *
@@ -148,6 +151,39 @@ final class MediaLibrary
             $this->settle($id, $attempt >= self::MAX_ATTEMPTS ? 'unavailable' : 'pending');
             return 'retry';
         }
+    }
+
+    /**
+     * Stores a file the team is about to send, under a new random name and within the same limits as received ones.
+     * It has no row until `record`: the caller removes it if nothing records it (the sweep does after ORPHAN_AGE).
+     *
+     * @return array{file:string,sha256:string}|null null when the store is full or the disk is too
+     * @throws MediaStorageException
+     */
+    public function keep(string $bytes): ?array
+    {
+        try { $this->prepare(); }
+        catch (\RuntimeException $e) { throw new MediaStorageException($e->getMessage(), 0, $e); }
+        if (!$this->room(strlen($bytes))) { return null; }
+        $file = bin2hex(random_bytes(16));
+        try { return ['file' => $file, 'sha256' => $this->write($file, $bytes, '')]; }
+        catch (\RuntimeException $e) { throw new MediaStorageException($e->getMessage(), 0, $e); }
+    }
+
+    /** The row of a file kept for an outgoing message. It is born stored, so the media pass never asks Meta for it. */
+    public function record(int $messageId, int $contactId, string $file, string $mime, int $size, string $sha256): void
+    {
+        $now = $this->store->clock->now();
+        $this->store->db->insert('media_files', ['message_id' => $messageId, 'contact_id' => $contactId, 'file' => $file, 'mime' => $mime,
+            'size' => $size, 'sha256' => $sha256, 'status' => 'stored', 'next_attempt_at' => $now, 'created_at' => $now, 'updated_at' => $now]);
+    }
+
+    /** The bytes of a private file, or null when it is not there. */
+    public function read(string $file): ?string
+    {
+        if (!$this->has($file)) { return null; }
+        $bytes = file_get_contents((string) $this->path($file));
+        return $bytes === false ? null : $bytes;
     }
 
     /**

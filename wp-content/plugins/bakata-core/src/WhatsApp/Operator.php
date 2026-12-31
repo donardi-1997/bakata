@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 namespace Bakata\Core\WhatsApp;
+require_once __DIR__.'/Media.php';
 
 /**
  * Human-operator actions on the inbox, kept free of WordPress so they are testable.
@@ -11,6 +12,12 @@ final class Operator
 {
     /** Meta's own maximum for a text message. */
     public const MAX_TEXT=4096;
+    /** Meta's own limits for what can be sent as a photo or a video, and for its caption. */
+    public const MAX_IMAGE=5*1024*1024;
+    public const MAX_VIDEO=16*1024*1024;
+    public const MAX_CAPTION=1024;
+    /** Major brands of the MP4 files WhatsApp plays; QuickTime, 3GP, audio and HEIC share the container. */
+    private const MP4_BRANDS=['isom','iso2','iso4','iso5','iso6','mp41','mp42','avc1','M4V ','MSNV','mmp4','dash'];
     private const RESOLUTIONS=['confirmed_sent','not_sent','resend'];
 
     /**
@@ -28,12 +35,7 @@ final class Operator
         $body=trim($text);
         // Malformed UTF-8 would otherwise surface later as a fatal JsonException while the intent is encoded.
         if($body===''||!mb_check_encoding($body,'UTF-8')||mb_strlen($body)>self::MAX_TEXT)throw new \InvalidArgumentException('invalid_text');
-        $conversation=$store->conversationById($conversationId)??throw new \InvalidArgumentException('conversation_not_found');
-        if(($conversation['status']??'')!=='open')throw new \DomainException('closed');
-        if(($conversation['mode']??'')!=='human')throw new \DomainException('not_in_human_mode');
-        $contact=$store->contactById((int)$conversation['contact_id'])??throw new \InvalidArgumentException('contact_not_found');
-        $last=(int)($contact['last_inbound_at']??0);
-        if($last<=0||$store->clock->now()-$last>=Dispatcher::SERVICE_WINDOW_SECONDS)throw new \DomainException('outside_service_window');
+        [$conversation,$contact]=self::answerable($store,$conversationId);
         $digest=hash('sha256',$body);
         $key=$submissionId!==null&&preg_match('/\A[a-f0-9]{16,64}\z/',$submissionId)===1
             ? 'human:'.$conversationId.':'.$submissionId.':'.substr($digest,0,16)
@@ -46,6 +48,72 @@ final class Operator
             $store->audit($actor,'conversation.reply','conversation',(string)$conversationId,['outbox_id'=>(int)$row['id']]);
         }
         return $row;
+    }
+
+    /**
+     * Queues one photo or video from a human operator, under the same rules as `reply`. The type is read from the bytes.
+     * The file is kept in the private store and the queued intent only names it.
+     *
+     * @throws \InvalidArgumentException empty_file, unsupported_type, image_too_large, video_too_large, caption_too_long,
+     *                                   invalid_text (caption), conversation_not_found or contact_not_found
+     * @throws \DomainException          closed, not_in_human_mode, outside_service_window, no_space or storage_failed
+     * @return array<string,mixed>       the outbox row (the existing one on a repeated submit)
+     */
+    public static function sendMedia(Store $store,int $conversationId,string $bytes,string $caption,string $actor,?string $submissionId=null,?MediaLibrary $library=null): array
+    {
+        $caption=trim($caption);
+        if(!mb_check_encoding($caption,'UTF-8'))throw new \InvalidArgumentException('invalid_text');
+        if(mb_strlen($caption)>self::MAX_CAPTION)throw new \InvalidArgumentException('caption_too_long');
+        if($bytes==='')throw new \InvalidArgumentException('empty_file');
+        $mime=match(true){
+            str_starts_with($bytes,"\xFF\xD8\xFF")=>'image/jpeg',
+            str_starts_with($bytes,"\x89PNG\r\n\x1a\n")=>'image/png',
+            substr($bytes,4,4)==='ftyp'&&in_array(substr($bytes,8,4),self::MP4_BRANDS,true)=>'video/mp4',
+            default=>throw new \InvalidArgumentException('unsupported_type'),
+        };
+        $kind=$mime==='video/mp4'?'video':'image';
+        if(strlen($bytes)>($kind==='video'?self::MAX_VIDEO:self::MAX_IMAGE))throw new \InvalidArgumentException($kind.'_too_large');
+        [$conversation,$contact]=self::answerable($store,$conversationId);
+        $digest=hash('sha256',hash('sha256',$bytes)."\0".$caption);
+        $key=$submissionId!==null&&preg_match('/\A[a-f0-9]{16,64}\z/',$submissionId)===1
+            ? 'media:'.$conversationId.':'.$submissionId.':'.substr($digest,0,16)
+            : 'media:'.$conversationId.':'.$digest.':'.intdiv($store->clock->now(),30);
+        // A repeated submit never writes the file again.
+        $queued=$store->db->one('SELECT * FROM '.$store->db->table('outbox').' WHERE intent_key=?',[$key]);
+        if($queued!==null)return $queued+['created'=>false];
+        $library??=MediaLibrary::fromWordPress($store);
+        try{$kept=$library->keep($bytes);}
+        catch(MediaStorageException){throw new \DomainException('storage_failed');}
+        if($kept===null)throw new \DomainException('no_space');
+        try{
+            $row=$store->db->transaction(function()use($store,$library,$key,$conversation,$contact,$conversationId,$kind,$mime,$caption,$bytes,$kept,$actor):array{
+                $row=$store->enqueue($key,(int)$contact['id'],'service',$kind,
+                    ['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>$kind,$kind=>$caption===''?[]:['caption'=>$caption],'_file'=>$kept['file'],'_mime'=>$mime],
+                    'human',null,$conversationId);
+                if($row['created']!==true)return $row;
+                $message=$store->addMessage($conversation,'out',$kind,$caption===''?null:$caption,'human',null,null,(int)$row['id'],'queued');
+                $library->record($message,(int)$contact['id'],$kept['file'],$mime,strlen($bytes),$kept['sha256']);
+                $store->audit($actor,'conversation.reply','conversation',(string)$conversationId,['outbox_id'=>(int)$row['id']]);
+                return $row;
+            });
+        }catch(\Throwable $e){
+            $library->remove([$kept['file']]);
+            throw $e;
+        }
+        if($row['created']!==true)$library->remove([$kept['file']]); // the same form arrived twice at once
+        return $row;
+    }
+
+    /** The open chat a person attends, with its customer, while free-form messages are still allowed. @return array{0:array,1:array} */
+    private static function answerable(Store $store,int $conversationId): array
+    {
+        $conversation=$store->conversationById($conversationId)??throw new \InvalidArgumentException('conversation_not_found');
+        if(($conversation['status']??'')!=='open')throw new \DomainException('closed');
+        if(($conversation['mode']??'')!=='human')throw new \DomainException('not_in_human_mode');
+        $contact=$store->contactById((int)$conversation['contact_id'])??throw new \InvalidArgumentException('contact_not_found');
+        $last=(int)($contact['last_inbound_at']??0);
+        if($last<=0||$store->clock->now()-$last>=Dispatcher::SERVICE_WINDOW_SECONDS)throw new \DomainException('outside_service_window');
+        return [$conversation,$contact];
     }
 
     /**

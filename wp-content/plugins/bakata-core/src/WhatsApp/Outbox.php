@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 namespace Bakata\Core\WhatsApp;
+require_once __DIR__.'/Media.php';
 
 interface Sender { public function send(array $job,array $contact): SendResult; }
 
@@ -15,9 +16,12 @@ final class SimulatedSender implements Sender
     }
 }
 
+/** The private file of a queued photo or video is no longer there. Nothing was asked of Meta. */
+final class MediaMissingException extends \RuntimeException {}
+
 final class CloudSender implements Sender
 {
-    public function __construct(private CloudApi $api,private Config $config) {}
+    public function __construct(private CloudApi $api,private Config $config,private ?MediaLibrary $media=null) {}
     public function send(array $job,array $contact): SendResult
     {
         if(!$this->config->liveSendAllowed()) throw new \LogicException('Live sending is disabled.');
@@ -27,7 +31,18 @@ final class CloudSender implements Sender
         if(!isset($payload['to'],$payload['recipient']) && (($contact['phone']??null)!==null || ($contact['bsuid']??null)!==null)) {
             $payload=MessageBuilder::recipient($contact['phone']??null,$contact['bsuid']??null)+$payload;
         }
+        $kind=(string)($job['kind']??'');
+        if($kind==='image'||$kind==='video')$payload=$this->uploaded($kind,$payload);
         return $this->api->send($payload);
+    }
+
+    /** Uploads the private file the intent names and builds the message around the id Meta gives it. */
+    private function uploaded(string $kind,array $payload): array
+    {
+        $bytes=$this->media?->read((string)($payload['_file']??''))??throw new MediaMissingException('Private media file not found.');
+        $id=$this->api->uploadMedia($bytes,(string)($payload['_mime']??''));
+        $to=array_intersect_key($payload,['to'=>0,'recipient'=>0]);
+        return MessageBuilder::$kind($to,$id,(string)$payload['biz_opaque_callback_data'],(string)($payload[$kind]['caption']??''));
     }
 }
 
@@ -102,9 +117,9 @@ final class Dispatcher
             $contact=$this->store->contactById((int)$job['contact_id']);
             if($contact===null) { $this->store->settle($job,['status'=>'blocked','error'=>'contact_not_found']); $result['blocked']++; continue; }
             $payload=Store::decode($job['payload']); $contact['phone']=$this->store->phoneOf($contact);
-            // Meta delivers free-form text/buttons only within 24h of the customer's last message.
+            // Meta delivers free-form text, buttons, photos and videos only within 24h of the customer's last message.
             $inService=(int)($contact['last_inbound_at']??0)>0&&$this->clock->now()-(int)$contact['last_inbound_at']<self::SERVICE_WINDOW_SECONDS;
-            if(in_array((string)$job['kind'],['text','buttons'],true)&&!$inService) { $this->store->settle($job,['status'=>'blocked','error'=>'outside_service_window']); $result['blocked']++; continue; }
+            if(in_array((string)$job['kind'],['text','buttons','image','video'],true)&&!$inService) { $this->store->settle($job,['status'=>'blocked','error'=>'outside_service_window']); $result['blocked']++; continue; }
             [$allowed,$reason]=$this->policy->canSend($contact,(string)$job['purpose'],$inService,(int)$job['id']);
             if(!$allowed&&$reason==='outside_attention_window') { $this->defer($job,$reason,self::DEFER_ATTENTION_SECONDS); $result['deferred']++; continue; }
             if(!$allowed) { $this->store->settle($job,['status'=>'blocked','error'=>$reason]); $result['blocked']++; continue; }
@@ -142,6 +157,7 @@ final class Dispatcher
                 // Only infrastructure trouble (throttling, 5xx) trips the breaker; a bad message must not stop all sending.
                 if($e->retryable) $this->breaker->failure();
                 continue;
+            } catch(MediaMissingException) { $this->releaseSlot($slot); $this->store->settle($job,['status'=>'failed','error'=>'media_missing']); $result['failed']++; continue;
             } catch(\Throwable $e) { $this->releaseSlot($slot); $this->store->settle($job,['status'=>'failed','error'=>'sender_failure']); $result['failed']++; continue; }
             // Meta accepted the message: from here on nothing may refund its slot or record it as a failure.
             // If bookkeeping breaks, the row stays 'sending' and recovery marks it ambiguous (never resent).

@@ -5,11 +5,70 @@ require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Meta.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Store.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Policy.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Outbox.php';
-use Bakata\Core\WhatsApp\{BudgetGuard,CircuitBreaker,Config,Dispatcher,FixedClock,Migrator,PdoDb,Policy,SimulatedSender,Store};
+require_once __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Media.php';
+require_once __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Operator.php';
+use Bakata\Core\WhatsApp\{BudgetGuard,CircuitBreaker,Config,Dispatcher,FixedClock,Migrator,PdoDb,Policy,SimulatedSender,Store,CloudApi,CloudSender,FakeTransport,HttpResponse,TransportException,MediaLibrary,Operator};
 function po(bool $ok,string $s):void{if(!$ok)throw new RuntimeException('BCC policy/outbox: '.$s);}
 $db=PdoDb::memory();$clock=new FixedClock(strtotime('2026-12-01 15:00:00 UTC'));$cfg=new Config(['monthly_budget_minor'=>10000,'price_utility_minor'=>100,'price_marketing_minor'=>100],static fn($n)=>$n==='HASH_KEY'?'k':null);(new Migrator($db))->migrate();$st=new Store($db,$clock,$cfg);$policy=new Policy($st,$cfg,$clock);$c=$st->contact('CO.user1','573001112233','Ana');$con=$st->conversation((int)$c['id']);
 po($policy->withinAttentionWindow(new DateTimeImmutable('2026-12-01 10:00:00',new DateTimeZone('America/Bogota'))),'weekday window');po(!$policy->withinAttentionWindow(new DateTimeImmutable('2026-12-01 20:00:00',new DateTimeZone('America/Bogota'))),'night blocked');po(!$policy->withinAttentionWindow(new DateTimeImmutable('2026-12-06 10:00:00',new DateTimeZone('America/Bogota'))),'sunday blocked');
 po($policy->handleInbound((int)$c['id'],' STOP ')==='suppressed','stop keyword');po($policy->isSuppressed($c,'marketing'),'suppression persisted');po($policy->handleInbound((int)$c['id'],'resume')==='resumed','resume keyword');$c=$st->contactById((int)$c['id']);po(!$policy->isSuppressed($c,'marketing'),'resume removes suppression');$policy->consent((int)$c['id'],'marketing',true,'fixture',['ref'=>'unit']);po($policy->canSend($c,'marketing')[0]===true,'consent and window allow marketing');
 $sender=new SimulatedSender();$dispatcher=new Dispatcher($st,$policy,$cfg,$clock,$sender,new CircuitBreaker($st,$cfg,$clock),new BudgetGuard($st,$cfg));$out=$st->enqueue('outbox:test',(int)$c['id'],'utility','template',['simulation'=>true,'text'=>'hola'],'unit',null,(int)$con['id']);$r=$dispatcher->run();po($r['sent']===1&&count($sender->sent)===1,'simulated send');po($st->outbox((int)$out['id'])['status']==='sent','outbox settled');
 $bad=$st->enqueue('outbox:blocked',(int)$c['id'],'marketing','template',['simulation'=>true,'text'=>'promo'],'unit');$policy->suppress((int)$c['id'],'marketing','test');$r=$dispatcher->run();po($r['blocked']===1&&$st->outbox((int)$bad['id'])['status']==='blocked','suppressed outbox blocked');
-po((new BudgetGuard($st,new Config(['monthly_budget_minor'=>0])))->allowed('utility',1)===true,'without a chosen amount nothing is blocked');echo "BCC policy and outbox checks passed.\n";
+po((new BudgetGuard($st,new Config(['monthly_budget_minor'=>0])))->allowed('utility',1)===true,'without a chosen amount nothing is blocked');
+
+// WA-13: queued photos and videos. Upload, then send; the window is checked again; nothing is resent after doubt.
+$base=sys_get_temp_dir().DIRECTORY_SEPARATOR.'bcc-dispatch-'.bin2hex(random_bytes(6));mkdir($base);$root=$base.'/bakata-private-media';
+register_shutdown_function(static function()use($base,$root):void{foreach(glob($root.'/{,.}[!.]*',GLOB_BRACE)?:[] as $f)@unlink($f);@rmdir($root);@rmdir($base);});
+/** A fresh store with one customer who just wrote, a live CloudSender over a fake transport and one queued item. */
+$media=static function(string $kind,int $inboundAgo=60) use($root):array{
+    $db=PdoDb::memory();$clock=new FixedClock(strtotime('2026-12-01 15:00:00 UTC'));
+    $cfg=new Config(['live_send'=>true,'phone_number_id'=>'123456789'],static fn($n)=>match($n){'HASH_KEY'=>'k','ACCESS_TOKEN'=>'test-token',default=>null});
+    (new Migrator($db))->migrate();$st=new Store($db,$clock,$cfg);$policy=new Policy($st,$cfg,$clock);$http=new FakeTransport();
+    $library=new MediaLibrary($st,$root,static fn():float=>1e12);
+    $c=$st->contact('CO.media','573001112233','Ana');$con=$st->conversation((int)$c['id']);$db->update('contacts',['last_inbound_at'=>$clock->now()-60],['id'=>(int)$c['id']]);
+    $st->setMode((int)$con['id'],'human',null,'test');
+    $bytes=$kind==='video'?"\x00\x00\x00\x18ftypmp42synthetic":"\xFF\xD8\xFFsynthetic";
+    $row=Operator::sendMedia($st,(int)$con['id'],$bytes,'Mira','wp:7',null,$library);
+    $db->update('contacts',['last_inbound_at'=>$clock->now()-$inboundAgo],['id'=>(int)$c['id']]);
+    $dispatcher=new Dispatcher($st,$policy,$cfg,$clock,new CloudSender(new CloudApi($cfg,$http),$cfg,$library),new CircuitBreaker($st,$cfg,$clock),new BudgetGuard($st,$cfg));
+    return compact('db','clock','st','http','library','dispatcher','bytes')+['id'=>(int)$row['id'],'file'=>Store::decode($row['payload'])['_file']];
+};
+$uploaded=new HttpResponse(200,'{"id":"55555"}');$accepted=new HttpResponse(200,'{"messages":[{"id":"wamid.M"}]}');
+foreach(['image'=>'image/jpeg','video'=>'video/mp4'] as $kind=>$mime){
+    $m=$media($kind);$m['http']->push($uploaded)->push($accepted);$r=$m['dispatcher']->run();$out=$m['st']->outbox($m['id']);
+    po($r['sent']===1&&$out['status']==='sent'&&$out['wamid']==='wamid.M',"$kind sent");
+    po(count($m['http']->requests)===2&&str_ends_with($m['http']->requests[0]['url'],'/123456789/media')&&str_contains((string)$m['http']->requests[0]['body'],"Content-Type: $mime\r\n\r\n".$m['bytes']),"$kind uploaded first with its bytes");
+    $sent=json_decode((string)$m['http']->requests[1]['body'],true);
+    po(str_ends_with($m['http']->requests[1]['url'],'/123456789/messages')&&$sent['to']==='573001112233'&&$sent['type']===$kind&&$sent[$kind]===['id'=>'55555','caption'=>'Mira']
+        &&preg_match('/\Aoutbox:'.$m['id'].':[a-f0-9]{12}\z/',$sent['biz_opaque_callback_data'])===1&&!isset($sent['_file'],$sent['_mime']),"$kind message names the uploaded media only");
+
+    $m=$media($kind,86400);$r=$m['dispatcher']->run();
+    po($r['blocked']===1&&$m['st']->outbox($m['id'])['error']==='outside_service_window'&&$m['http']->requests===[],"$kind outside the window at dispatch");
+}
+foreach(['upload'=>[],'send'=>[$uploaded]] as $step=>$before){
+    $m=$media('image');foreach($before as $answer)$m['http']->push($answer);$m['http']->push(new TransportException('timeout'));
+    $r=$m['dispatcher']->run();po($r['ambiguous']===1&&$m['st']->outbox($m['id'])['status']==='ambiguous',"$step timeout or proxy denial is ambiguous");
+    $calls=count($m['http']->requests);$m['clock']->advance(3600);$m['dispatcher']->run();
+    po($calls===count($before)+1&&count($m['http']->requests)===$calls,"no automatic resend after an ambiguous $step");
+    $m=$media('image');foreach($before as $answer)$m['http']->push($answer);$m['http']->push(new HttpResponse(429,'{"error":{"code":130429,"message":"Rate limit hit"}}'));
+    $r=$m['dispatcher']->run();po($r['retry']===1&&$m['st']->outbox($m['id'])['status']==='retry',"throttled $step is retried");
+    $m['clock']->advance(3600);$m['st']->resetCounter('breaker:failures');$m['http']->push($uploaded)->push($accepted);
+    po($m['dispatcher']->run()['sent']===1,"the retry after a throttled $step uploads and sends");
+    $m=$media('image');foreach($before as $answer)$m['http']->push($answer);$m['http']->push(new HttpResponse(400,'{"error":{"code":131053,"message":"Media upload error"}}'));
+    $r=$m['dispatcher']->run();$out=$m['st']->outbox($m['id']);
+    po($r['failed']===1&&$out['status']==='failed'&&(int)$out['error_code']===131053&&count($m['http']->requests)===count($before)+1,"rejected $step is final");
+}
+$m=$media('image');unlink($root.'/'.$m['file']);$r=$m['dispatcher']->run();$out=$m['st']->outbox($m['id']);
+po($r['failed']===1&&$out['status']==='failed'&&$out['error']==='media_missing'&&$m['http']->requests===[]&&$m['st']->counter('breaker:failures')===0,'a missing local file fails cleanly without a request');
+
+// Text, buttons and template keep their rules and payloads through the same sender.
+$m=$media('image');$m['db']->exec('DELETE FROM '.$m['db']->table('outbox'));$c=$m['st']->contact('CO.media',null);
+$to=['messaging_product'=>'whatsapp','type'=>'text','text'=>['body'=>'hola']];
+$m['st']->enqueue('t:1',(int)$c['id'],'service','text',$to,'human');$m['http']->push($accepted);
+po($m['dispatcher']->run()['sent']===1&&count($m['http']->requests)===1&&json_decode((string)$m['http']->requests[0]['body'],true)['text']===['body'=>'hola'],'text goes straight to messages');
+$m['db']->update('contacts',['last_inbound_at'=>$m['clock']->now()-86400],['id'=>(int)$c['id']]);
+$m['st']->enqueue('t:2',(int)$c['id'],'service','text',$to,'human');$m['st']->enqueue('b:1',(int)$c['id'],'service','buttons',['messaging_product'=>'whatsapp','type'=>'interactive'],'agent');
+$m['st']->enqueue('p:1',(int)$c['id'],'utility','template',['messaging_product'=>'whatsapp','type'=>'template'],'test');$m['http']->push($accepted);
+$r=$m['dispatcher']->run();po($r['blocked']===2&&$r['sent']===1&&count($m['http']->requests)===2,'outside the window text and buttons stay blocked and a template leaves');
+
+echo "BCC policy and outbox checks passed.\n";

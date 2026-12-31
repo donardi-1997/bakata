@@ -6,7 +6,9 @@ require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Store.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Policy.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Outbox.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Operator.php';
-use Bakata\Core\WhatsApp\{BudgetGuard,CircuitBreaker,CloudApi,Config,Dispatcher,FakeTransport,FixedClock,HttpResponse,Migrator,Operator,PdoDb,Policy,SimulatedSender,Store,TemplateCatalog};
+require_once __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Media.php';
+require_once __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Commerce.php';
+use Bakata\Core\WhatsApp\{BudgetGuard,CircuitBreaker,CloudApi,Config,Dispatcher,FakeTransport,FixedClock,HttpResponse,Migrator,Operator,PdoDb,Policy,SimulatedSender,Store,TemplateCatalog,MediaLibrary,MediaSource,Privacy};
 
 function op(bool $ok,string $label):void{if(!$ok)throw new RuntimeException('BCC operator: '.$label);}
 function op_throws(callable $fn,string $class,string $label):void{
@@ -117,5 +119,105 @@ $killed=new Config(['waba_id'=>'123456','phone_number_id'=>'123456789'],static f
 $http=new FakeTransport();
 op_throws(fn()=>(new TemplateCatalog($e['store'],$killed))->sync(new CloudApi($killed,$http)),DomainException::class,'sync under kill switch');
 op($http->requests===[],'no request is made under the kill switch');
+
+// 7. WA-13: one photo or video from a chat. Same guards as a text reply, type read from the bytes, stored like a
+//    received file, queued with a reference to it, and nothing at all for a rejected input.
+$roots=[];
+function op_wipe(string $path):void{if(is_link($path)||is_file($path)){@unlink($path);return;}if(!is_dir($path))return;foreach(scandir($path) as $n)if($n!=='.'&&$n!=='..')op_wipe($path.'/'.$n);@rmdir($path);}
+register_shutdown_function(static function()use(&$roots):void{foreach($roots as $root)op_wipe($root);});
+function op_media(array $e,?Closure $free=null,int $quota=MediaLibrary::QUOTA):array
+{
+    global $roots;
+    $base=sys_get_temp_dir().DIRECTORY_SEPARATOR.'bcc-send-'.bin2hex(random_bytes(6));mkdir($base);$roots[]=$base;
+    $root=$base.'/bakata-private-media';
+    return $e+['root'=>$root,'library'=>new MediaLibrary($e['store'],$root,$free??static fn():float=>1e12,$quota)];
+}
+function op_count(array $e,string $table):int{return (int)$e['db']->one('SELECT COUNT(*) n FROM '.$e['db']->table($table))['n'];}
+function op_files(array $e):array{return array_values(array_map('basename',glob($e['root'].'/*')?:[]));}
+/** Runs a rejected call and checks its code and that nothing was stored, queued, recorded or audited. */
+function op_rejected(array $e,callable $fn,string $class,string $code,string $label):void
+{
+    $state=static fn():array=>[op_count($e,'outbox'),op_count($e,'messages'),op_count($e,'media_files'),op_count($e,'audit'),op_files($e),
+        $e['db']->all('SELECT * FROM '.$e['db']->table('conversations'))];
+    $before=$state();
+    try{$fn();}catch(Throwable $x){op($x instanceof $class&&$x->getMessage()===$code,$label.': '.get_class($x).' '.$x->getMessage());op($state()===$before,$label.' left a trace');return;}
+    op(false,$label.' did not throw');
+}
+$jpeg="\xFF\xD8\xFF\xE0\x00\x10JFIF\x00synthetic";$png="\x89PNG\r\n\x1a\nsynthetic";$mp4="\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom";
+$sized=static fn(string $head,int $size):string=>$head.str_repeat('a',$size-strlen($head));
+
+$e=op_media(op_env());$chat=op_conversation($e,'CO.media','human',600);$id=(int)$chat['id'];$token=bin2hex(random_bytes(16));
+$send=static fn(string $bytes,string $caption='',?string $submission=null,?int $conversation=null)=>Operator::sendMedia($e['store'],$conversation??$id,$bytes,$caption,'wp:7',$submission,$e['library']);
+$row=$send($jpeg,"  Así se ve \n",$token);
+op($row['created']===true&&$row['purpose']==='service'&&$row['kind']==='image'&&$row['status']==='queued'&&$row['source']==='human'&&(int)$row['conversation_id']===$id,'a photo enqueues a service image intent');
+$history=$e['store']->history($id,10);
+op(count($history)===1&&$history[0]['direction']==='out'&&$history[0]['type']==='image'&&$history[0]['body']==='Así se ve'&&$history[0]['author']==='human'&&$history[0]['status']==='queued'&&(int)$history[0]['outbox_id']===(int)$row['id'],'one bubble with its caption');
+$message=(int)$history[0]['id'];$file=$e['library']->get($message);
+op($file!==null&&$file['status']==='stored'&&$file['mime']==='image/jpeg'&&(int)$file['size']===strlen($jpeg)&&$file['sha256']===hash('sha256',$jpeg)&&(int)$file['contact_id']===(int)$chat['contact_id'],'the file row is already stored');
+op(op_files($e)===[$file['file']]&&file_get_contents($e['root'].'/'.$file['file'])===$jpeg&&is_file($e['root'].'/.htaccess'),'one private file with the exact bytes');
+if(DIRECTORY_SEPARATOR==='/')op((fileperms($e['root'])&0777)===0700&&(fileperms($e['root'].'/'.$file['file'])&0777)===0600,'directory 0700 and file 0600');
+$payload=Store::decode($row['payload']);
+op($payload['type']==='image'&&$payload['_file']===$file['file']&&$payload['_mime']==='image/jpeg'&&$payload['image']===['caption'=>'Así se ve']&&!str_contains((string)$row['payload'],'synthetic')&&strlen((string)$row['payload'])<600,'the payload names the local file and carries no bytes');
+$audit=$e['db']->one('SELECT actor,detail FROM '.$e['db']->table('audit').' WHERE action=?',['conversation.reply']);
+op($audit['actor']==='wp:7'&&!str_contains((string)$audit['detail'],'se ve'),'audited without the caption');
+$again=$send($jpeg,'Así se ve',$token);
+op((int)$again['id']===(int)$row['id']&&$again['created']===false&&op_count($e,'outbox')===1&&op_count($e,'messages')===1&&op_count($e,'media_files')===1&&count(op_files($e))===1,'a repeated submit leaves no duplicate and no orphan file');
+$second=$send($jpeg,'Así se ve',bin2hex(random_bytes(16)));
+op((int)$second['id']!==(int)$row['id']&&count(op_files($e))===2,'a fresh form is a new message');
+$e['clock']->advance(1);
+$one=$send($png);$two=$send($png);
+op((int)$one['id']===(int)$two['id']&&Store::decode($one['payload'])['_mime']==='image/png'&&Store::decode($one['payload'])['image']===[]&&count(op_files($e))===3,'PNG without caption; without a token the 30 s bucket deduplicates');
+op($e['store']->history($id,10)[2]['body']===null,'no caption, no body');
+$video=$send($mp4,'',bin2hex(random_bytes(16)));
+$history=$e['store']->history($id,10);$last=end($history);
+op($video['kind']==='video'&&Store::decode($video['payload'])['type']==='video'&&$last['type']==='video'&&$e['library']->get((int)$last['id'])['mime']==='video/mp4','an MP4 is a video');
+
+// The stored file behaves like a received one: served, never downloaded, swept and erased.
+$served=$e['library']->response($message);
+op($served!==null&&$served['status']===200&&$served['headers']['Content-Type']==='image/jpeg'&&str_starts_with($served['headers']['Content-Disposition'],'inline')&&file_get_contents($served['path'])===$jpeg,'served by the authenticated endpoint');
+$source=new class implements MediaSource{public int $calls=0;public function media(string $id):array{$this->calls++;return [];}public function download(array $m):string{$this->calls++;return '';}};
+$e['clock']->advance(3600);$run=$e['library']->run($source);
+op($source->calls===0&&$run['media']===null&&$run['errors']===[]&&$e['library']->get($message)['status']==='stored','the media worker never asks Meta for a sent file');
+foreach(op_files($e) as $name)touch($e['root'].'/'.$name,time()-7200);
+$e['library']->sweep();
+op(count(op_files($e))===4,'the sweep keeps files of live messages');
+(new Privacy($e['store'],$e['config'],$e['library']))->eraseContact((int)$chat['contact_id'],'test');
+op(op_files($e)===[]&&op_count($e,'media_files')===0&&op_count($e,'outbox')===0,'erasing the contact removes sent files');
+$e=op_media(op_env(['retention_days'=>365]));$chat=op_conversation($e,'CO.old','human',600);
+Operator::sendMedia($e['store'],(int)$chat['id'],$jpeg,'','wp:7',null,$e['library']);
+$e['clock']->advance(181*86400);(new Privacy($e['store'],$e['config'],$e['library']))->purge($e['clock']->now()-365*86400);
+op(op_files($e)===[]&&op_count($e,'media_files')===0,'the 180-day sweep removes sent files');
+
+// Limits and rejections.
+$e=op_media(op_env());$chat=op_conversation($e,'CO.limits','human',600);$id=(int)$chat['id'];
+$send=static fn(string $bytes,string $caption='',?int $conversation=null)=>Operator::sendMedia($e['store'],$conversation??$id,$bytes,$caption,'wp:7',bin2hex(random_bytes(16)),$e['library']);
+op($send($sized($jpeg,5*1024*1024))['kind']==='image','a photo of exactly 5 MB');
+op($send($sized($mp4,16*1024*1024))['kind']==='video','a video of exactly 16 MB');
+op($send($png,str_repeat('ñ',1024))['kind']==='image','a caption of 1024 characters');
+foreach(['isom','iso2','mp41','avc1','M4V '] as $brand)op($send("\x00\x00\x00\x18ftyp".$brand."\x00\x00\x00\x00")['kind']==='video','MP4 brand '.$brand);
+foreach([
+    ['','empty_file'],['GIF89a...','unsupported_type'],['%PDF-1.4','unsupported_type'],['plain text photo.jpg','unsupported_type'],
+    ["\x00\x00\x00\x14ftypqt  ",'unsupported_type'],["\x00\x00\x00\x18ftypheic",'unsupported_type'],["\x00\x00\x00\x18ftypM4A ",'unsupported_type'],["\x00\x00\x00\x18ftyp3gp4",'unsupported_type'],
+    [$sized($jpeg,5*1024*1024+1),'image_too_large'],[$sized($png,5*1024*1024+1),'image_too_large'],[$sized($mp4,16*1024*1024+1),'video_too_large'],
+] as $n=>[$bytes,$code])op_rejected($e,fn()=>$send($bytes),InvalidArgumentException::class,$code,"rejected file $n $code");
+op_rejected($e,fn()=>$send($jpeg,str_repeat('ñ',1025)),InvalidArgumentException::class,'caption_too_long','long caption');
+op_rejected($e,fn()=>$send($jpeg,"\xE1\xFF"),InvalidArgumentException::class,'invalid_text','malformed caption');
+op_rejected($e,fn()=>$send($jpeg,'',999),InvalidArgumentException::class,'conversation_not_found','unknown conversation');
+$ai=op_conversation($e,'CO.ai','ai',600);$stale=op_conversation($e,'CO.stale','human',86400);$silent=op_conversation($e,'CO.silent','human',null);
+$closed=op_conversation($e,'CO.closed','human',600);$e['store']->closeConversation((int)$closed['id'],'test');
+op_rejected($e,fn()=>$send($jpeg,'',(int)$ai['id']),DomainException::class,'not_in_human_mode','AI mode');
+op_rejected($e,fn()=>$send($jpeg,'',(int)$stale['id']),DomainException::class,'outside_service_window','24 h exactly');
+op_rejected($e,fn()=>$send($jpeg,'',(int)$silent['id']),DomainException::class,'outside_service_window','never wrote');
+op_rejected($e,fn()=>$send($jpeg,'',(int)$closed['id']),DomainException::class,'closed','closed chat');
+foreach([[static fn():float=>1e12,10],[static fn():float=>(float)(MediaLibrary::FREE_FLOOR+5),MediaLibrary::QUOTA]] as [$free,$quota]){
+    $full=op_media(op_env(),$free,$quota);$chat=op_conversation($full,'CO.full','human',600);
+    op_rejected($full,fn()=>Operator::sendMedia($full['store'],(int)$chat['id'],$jpeg,'','wp:7',null,$full['library']),DomainException::class,'no_space','store limits');
+}
+$broken=op_media(op_env());$chat=op_conversation($broken,'CO.broken','human',600);
+op_rejected($broken,fn()=>Operator::sendMedia($broken['store'],(int)$chat['id'],$jpeg,'','wp:7',null,new MediaLibrary($broken['store'],null)),DomainException::class,'storage_failed','no folder');
+// A failure while recording leaves no file behind.
+$broken['db']->exec('DROP TABLE '.$broken['db']->table('audit'));
+try{Operator::sendMedia($broken['store'],(int)$chat['id'],$jpeg,'','wp:7',null,$broken['library']);op(false,'a database failure must surface');}catch(PDOException){}
+op(op_files($broken)===[]&&op_count($broken,'outbox')===0&&op_count($broken,'messages')===0,'a database failure leaves no row and no orphan file');
 
 echo "BCC operator checks passed.\n";

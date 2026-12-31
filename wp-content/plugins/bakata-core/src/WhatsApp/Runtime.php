@@ -120,7 +120,7 @@ final class Runtime
         $store=new Store($db,$clock,$config);$policy=new Policy($store,$config,$clock);
         $dispatcher=null;
         if($config->liveSendAllowed()){
-            $dispatcher=new Dispatcher($store,$policy,$config,$clock,new CloudSender(new CloudApi($config,new WpHttpTransport()),$config),
+            $dispatcher=new Dispatcher($store,$policy,$config,$clock,new CloudSender(new CloudApi($config,new WpHttpTransport()),$config,MediaLibrary::fromWordPress($store)),
                 new CircuitBreaker($store,$config,$clock),new BudgetGuard($store,$config));
         }
         $result=self::worker($store,$config,$policy,$clock,$dispatcher)->run();
