@@ -363,11 +363,13 @@ class CommerceProxyTests(unittest.TestCase):
 
     def test_exact_provider_names_only(self):
         self.assertEqual(set(gateway.HOSTS),
-                         {"api.dropi.co.", "api.mercadopago.com.", "graph.facebook.com."})
+                         {"api.dropi.co.", "api.mercadopago.com.", "graph.facebook.com.",
+                          "lookaside.fbsbx.com."})
         for host in gateway.HOSTS:
             self.assertEqual(gateway.provider_for(host.upper()), host)
         for name in ["api.dropi.co.evil.", "sub.api.dropi.co.",
                      "api.mercadopago.com.evil.", "mercadopago.com.",
+                     "fbsbx.com.", "scontent.fbsbx.com.", "lookaside.fbsbx.com.evil.",
                      "example.invalid."]:
             with self.subTest(name=name):
                 self.assertIsNone(gateway.provider_for(name))
@@ -613,9 +615,16 @@ class CommerceProxyTests(unittest.TestCase):
             with self.subTest(content=content):
                 self.assertEqual(self.health_cli(content), 1)
 
+    def test_media_host_has_its_own_expiring_set(self):
+        text = gateway.guard_script(1000, 1001, 1002)
+        self.assertIn("set whatsapp_media { type ipv4_addr; flags timeout; }", text)
+        self.assertIn("meta skuid 1000 ip daddr @whatsapp_media tcp dport 443 accept", text)
+        self.assertEqual(gateway.PROVIDERS["graph.facebook.com."], "whatsapp")
+        self.assertEqual(gateway.REQUIRED_PROVIDER, "api.dropi.co.")
+
     def test_only_exact_provider_authority(self):
         text = (SERVICE / "squid.conf").read_text()
-        self.assertIn("acl exact_providers dstdomain api.dropi.co api.mercadopago.com graph.facebook.com\n", text)
+        self.assertIn("acl exact_providers dstdomain api.dropi.co api.mercadopago.com graph.facebook.com lookaside.fbsbx.com\n", text)
         self.assertIn("acl secure_port port 443\n", text)
         self.assertIn("acl connect_only method CONNECT\n", text)
         self.assertIn("http_access allow wordpress_identity connect_only secure_port exact_providers", text)
@@ -667,7 +676,7 @@ class CommerceProxyTests(unittest.TestCase):
         for line in text.splitlines():
             if f"skuid {squid_uid}" in line and line.endswith("accept"):
                 self.assertRegex(
-                    line, r"ip daddr @(dropi|mercadopago|whatsapp) tcp dport 443 accept$")
+                    line, r"ip daddr @(dropi|mercadopago|whatsapp|whatsapp_media) tcp dport 443 accept$")
 
     def test_no_docker_restart_bypass_or_published_ports(self):
         text = (SERVICE / "compose.yaml").read_text()
