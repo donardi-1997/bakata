@@ -1,16 +1,21 @@
 <?php
 declare(strict_types=1);
 // Private frame from the trusted coordinator, not a public endpoint.
-function bakata_live_credential_frame(string $raw, string $store, string $ref): string {
-    if (strlen($raw)>4096 || !preg_match('/\A[0-9a-f]{64}\z/D',$ref)
+// Two distinct commitments: provenance_ref is the ledger's PRISTINE/sweep
+// digest, binding_ref is the exact secret commitment verified host-side.
+// Neither hash stands in for the other.
+function bakata_live_credential_frame(string $raw, string $store, string $provenance): string {
+    if (strlen($raw)>4096 || !preg_match('/\A[0-9a-f]{64}\z/D',$provenance)
         || !preg_match('/\A[1-9][0-9]{0,9}\z/D',$store)) {
         throw new RuntimeException('Invalid credential frame.');
     }
     $data=json_decode($raw,true,8);
-    if (!is_array($data) || array_keys($data)!==['schema','store_id','binding_ref','token']
+    if (!is_array($data) || array_keys($data)!==['schema','store_id','binding_ref','provenance_ref','token']
         || json_encode($data,JSON_UNESCAPED_SLASHES)!==$raw
-        || $data['schema']!=='bakata-dropify-live-page-credential-v1'
-        || $data['store_id']!==$store || $data['binding_ref']!==$ref
+        || $data['schema']!=='bakata-dropify-live-page-credential-v2'
+        || $data['store_id']!==$store
+        || !is_string($data['provenance_ref']) || !hash_equals($provenance,$data['provenance_ref'])
+        || !is_string($data['binding_ref']) || !preg_match('/\A[0-9a-f]{64}\z/D',$data['binding_ref'])
         || !is_string($data['token']) || !preg_match('/\A[!-~]{1,1000}\z/D',$data['token'])) {
         throw new RuntimeException('Invalid credential frame.');
     }

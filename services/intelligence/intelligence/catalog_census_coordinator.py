@@ -13,8 +13,11 @@ window): accumulated charges, budget_days and checkpoint counters are
 preserved, the lifetime budget cap is re-based at the verified charged
 total when the renewal takes effect (so previous charges are never reset
 nor charged twice), and a renewal after a completed sweep starts the next
-sweep at page 1. With no renewal (same digest, expired, missing or WP
-paused/absent request) the tick pauses without charging.
+sweep at page 1. A previously consumed digest, or a new digest under an
+already consumed approval_ref, is not a renewal: the tick pauses without
+charging. A durable policy floor outside the checkpoint rejects restored
+checkpoints and regressive clocks. With no renewal (same digest, expired,
+missing or WP paused/absent request) the tick pauses without charging.
 """
 import argparse
 from contextlib import closing, contextmanager
@@ -28,6 +31,7 @@ import re
 import sqlite3
 import stat
 import subprocess
+import tempfile
 import time
 
 from .dropify_capture import durable, policy, read_record
@@ -96,6 +100,7 @@ def initialize(root, *, name, archive, now):
                   "errors": 0, "duplicates": 0, "initialized_at": now,
                   "budget_charged": 0, "budget_days": {}, "policy_digest": None,
                   "policy_approval_ref": None, "budget_baseline": 0,
+                  "policy_sequence": 0, "policy_history": [],
                   "sweep_number": 0, "sweep_complete": False,
                   "snapshots": [], "last_delta": None,
                  "next_due": None, "recurrence_authorized": False,
@@ -400,14 +405,280 @@ def verified(root, r, state, *, now):
     return result, archive_counts
 
 
+DELTA_COUNT_FIELDS = ("new", "removed", "modified", "unchanged", "previous",
+                      "current", "duplicates_collapsed", "excluded_non_host")
+HISTORY_COUNT_FIELDS = ("new", "updated", "unchanged", "duplicates")
+FLOOR_SCHEMA = "bakata-census-policy-floor-v1"
+POLICY_HISTORY_STATE = 16
+POLICY_HISTORY_FLOOR = 128
+FLOOR_LIMIT = 65536
+# Checkpoint fields that may carry catalog identities/values. Their public
+# projection is aggregate-only; the private values stay in the checkpoint.
+PRIVATE_STATE_FIELDS = ("last_delta", "last_history", "snapshots")
+
+
+def _aggregate_counts(value, fields, *, label):
+    if not isinstance(value, dict):
+        raise ValueError(f"Invalid private {label}")
+    result = {}
+    for name in fields:
+        count = value.get(name)
+        if type(count) is not int or count < 0:
+            raise ValueError(f"Invalid private {label}")
+        result[name] = count
+    return result
+
+
+def public_delta(delta):
+    """Aggregate-only projection of a private snapshot delta; never identities.
+
+    The comparator result (external ids, old/new field values, titles, SKUs,
+    warehouses) remains private in the checkpoint and window receipt. stdout,
+    the journal, status and reconciliation output receive only these counts.
+    """
+    if delta is None:
+        return None
+    if not isinstance(delta, dict) or delta.get("schema") != DELTA_SCHEMA:
+        raise ValueError("Invalid private delta")
+    return {"schema": DELTA_SCHEMA,
+            "previous_complete": bool(delta.get("previous_complete")),
+            "current_complete": bool(delta.get("current_complete")),
+            "absence_assessed": bool(delta.get("absence_assessed")),
+            "counts": _aggregate_counts(delta.get("counts"), DELTA_COUNT_FIELDS,
+                                        label="delta")}
+
+
+def public_history(history):
+    """Aggregate-only projection of per-window history counts."""
+    if history is None:
+        return None
+    counts = _aggregate_counts(history, HISTORY_COUNT_FIELDS, label="history")
+    return {**counts, "absence_assessed": bool(history.get("absence_assessed"))}
+
+
+def public_snapshots(snapshots):
+    """Frozen snapshot descriptors reduced to counts and page digests."""
+    result = []
+    for item in snapshots or []:
+        if (not isinstance(item, dict) or item.get("schema") != SNAPSHOT_SCHEMA
+                or type(item.get("sweep")) is not int or item["sweep"] < 1
+                or type(item.get("pages")) is not int or item["pages"] < 0
+                or type(item.get("unique_products")) is not int
+                or item["unique_products"] < 0
+                or item.get("terminal") is not True
+                or not isinstance(item.get("page_hashes"), list)
+                or any(not isinstance(digest, str)
+                       or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                       for digest in item["page_hashes"])):
+            raise ValueError("Invalid private snapshot descriptor")
+        result.append({"schema": SNAPSHOT_SCHEMA, "sweep": item["sweep"],
+                       "pages": item["pages"],
+                       "unique_products": item["unique_products"],
+                       "page_hashes": list(item["page_hashes"]),
+                       "terminal": True})
+    return result
+
+
+def _policy_entry(value):
+    """One consumed policy admission: sequence, canonical digest, approval."""
+    if (not isinstance(value, dict)
+            or set(value) != {"sequence", "digest", "approval_ref"}
+            or type(value["sequence"]) is not int or value["sequence"] < 1
+            or not isinstance(value["digest"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", value["digest"])
+            or not isinstance(value["approval_ref"], str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value["approval_ref"])):
+        raise ValueError("Invalid policy admission entry")
+    return {"sequence": value["sequence"], "digest": value["digest"],
+            "approval_ref": value["approval_ref"]}
+
+
+def _policy_history(state):
+    history = state.get("policy_history")
+    if history is None:
+        return []
+    if not isinstance(history, list) or len(history) > POLICY_HISTORY_STATE:
+        raise ValueError("Invalid policy admission history")
+    entries = [_policy_entry(item) for item in history]
+    if [item["sequence"] for item in entries] != sorted(
+            {item["sequence"] for item in entries}):
+        raise ValueError("Policy admission history is not monotonic")
+    return entries
+
+
+def _committed_budget(state):
+    """Budget already spent and not refundable by releasing a reservation."""
+    charged = state.get("budget_charged")
+    if type(charged) is not int or charged < 0:
+        raise ValueError("Invalid charged budget")
+    active = state.get("active")
+    reserved = active.get("reserved") if isinstance(active, dict) \
+        and active.get("kind") == "runtime" else 0
+    if type(reserved) is not int or not 0 <= reserved <= charged:
+        raise ValueError("Invalid reserved budget")
+    return charged - reserved
+
+
+def _policy_floor(root):
+    path = Path(root)/"policy-floor.json"
+    if not path.exists():
+        return None
+    value = json.loads(read_record(path, FLOOR_LIMIT))
+    if (not isinstance(value, dict)
+            or set(value) != {"schema", "sequence", "digest", "approval_ref",
+                              "committed", "last_charged_at", "history"}
+            or value["schema"] != FLOOR_SCHEMA
+            or type(value["sequence"]) is not int or value["sequence"] < 1
+            or not isinstance(value["digest"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", value["digest"])
+            or not isinstance(value["approval_ref"], str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value["approval_ref"])
+            or type(value["committed"]) is not int or value["committed"] < 0
+            or type(value["last_charged_at"]) is not int
+            or not isinstance(value["history"], list)
+            or len(value["history"]) > POLICY_HISTORY_FLOOR):
+        raise ValueError("Invalid policy floor")
+    history = [_policy_entry(item) for item in value["history"]]
+    if [item["sequence"] for item in history] != sorted(
+            {item["sequence"] for item in history}):
+        raise ValueError("Policy floor history is not monotonic")
+    if history and history[-1]["sequence"] > value["sequence"]:
+        raise ValueError("Policy floor history exceeds its sequence")
+    return value
+
+
+def _write_floor(root, value):
+    """Atomically replace the floor; it may only move forward."""
+    root = Path(root)
+    if (not isinstance(value, dict) or value.get("schema") != FLOOR_SCHEMA
+            or type(value.get("sequence")) is not int or value["sequence"] < 1
+            or not isinstance(value.get("digest"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", value["digest"])
+            or not isinstance(value.get("approval_ref"), str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value["approval_ref"])
+            or type(value.get("committed")) is not int or value["committed"] < 0
+            or type(value.get("last_charged_at")) is not int
+            or not isinstance(value.get("history"), list)
+            or len(value["history"]) > POLICY_HISTORY_FLOOR):
+        raise ValueError("Invalid policy floor")
+    value = dict(value, history=[_policy_entry(item) for item in value["history"]])
+    previous = _policy_floor(root)
+    if previous is not None:
+        if (value["sequence"] < previous["sequence"]
+                or value["committed"] < previous["committed"]
+                or value["last_charged_at"] < previous["last_charged_at"]
+                or value["history"][:len(previous["history"])] != previous["history"]):
+            raise ValueError("Policy floor regression")
+        if (value["sequence"] == previous["sequence"]
+                and value["digest"] != previous["digest"]):
+            raise ValueError("Policy floor digest changed without a new sequence")
+    handle, temporary = tempfile.mkstemp(dir=root, prefix=".floor-")
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(encode(value).encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, root/"policy-floor.json")
+        descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    finally:
+        if os.path.lexists(temporary):
+            os.unlink(temporary)
+
+
+def _floor_sync(root, state, *, now):
+    """Advance the floor from a checkpoint that is legitimately ahead."""
+    floor = _policy_floor(root)
+    sequence = state.get("policy_sequence")
+    if type(sequence) is not int or sequence < 0:
+        raise ValueError("Invalid policy sequence")
+    committed = _committed_budget(state)
+    digest = state.get("policy_digest")
+    approval_ref = state.get("policy_approval_ref")
+    valid = (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+             and isinstance(approval_ref, str)
+             and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", approval_ref))
+    if floor is not None and sequence <= floor["sequence"] \
+            and committed <= floor["committed"]:
+        return floor
+    if not valid:
+        if floor is None:
+            return None
+        raise ValueError("Checkpoint policy missing under a durable floor")
+    history = [] if floor is None else floor["history"]
+    known = {item["sequence"] for item in history}
+    history = history + [item for item in _policy_history(state)
+                         if item["sequence"] not in known]
+    history.sort(key=lambda item: item["sequence"])
+    _write_floor(root, {"schema": FLOOR_SCHEMA, "sequence": sequence,
+                        "digest": digest, "approval_ref": approval_ref,
+                        "committed": committed,
+                        "last_charged_at": max(now, 0 if floor is None else floor["last_charged_at"]),
+                        "history": history[-POLICY_HISTORY_FLOOR:]})
+    return None
+
+
+def _policy_guard(root, r, state, *, now):
+    """Reason to stop when checkpoint/clock is behind durable evidence."""
+    days = state.get("budget_days") or {}
+    if (not isinstance(days, dict)
+            or any(not isinstance(day, str)
+                   or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day)
+                   or type(count) is not int or count < 0
+                   for day, count in days.items())):
+        raise ValueError("Invalid budget days")
+    # A UTC day before an already charged day is a regressive clock: it must
+    # not reopen that day's cap nor a previous pulse. Reserved days of an
+    # active claim are not yet consumed, so they are ignored until closed.
+    if state.get("active") is None:
+        charged_days = [day for day, count in days.items() if count]
+        if charged_days and _day(now) < max(charged_days):
+            return "blocked-clock-regression"
+    floor = _policy_floor(root)
+    if floor is not None:
+        sequence = state.get("policy_sequence")
+        if type(sequence) is not int or sequence < 0:
+            raise ValueError("Invalid policy sequence")
+        if (sequence < floor["sequence"]
+                or _committed_budget(state) < floor["committed"]
+                or (sequence == floor["sequence"]
+                    and state.get("policy_digest") != floor["digest"])):
+            return "blocked-restored-checkpoint"
+        if now < floor["last_charged_at"]:
+            return "blocked-clock-regression"
+    # Adopted receipts beyond the checkpoint prove it was restored.
+    following = r._read(window_key(state["windows"]+1))
+    if following is not None and following.get("state") == "adopted":
+        return "blocked-restored-checkpoint"
+    archived = 0
+    for number in range(1, state["windows"]+1):
+        receipt = r._read(window_key(number))
+        pages = receipt.get("pages") if isinstance(receipt, dict) else None
+        if type(pages) is not int or pages < 0:
+            raise ValueError("Invalid window receipt")
+        archived += pages
+    if archived > state["budget_charged"]:
+        return "blocked-restored-checkpoint"
+    return None
+
+
 def status(root, *, now):
+    """Operational status: aggregates only, never catalog identities/values."""
     root = private_root(root)
     with ledger(root) as r:
         state = r._read(KEY)
         if state is None or state.get("schema") != "bakata-real-census-checkpoint-v1":
             raise ValueError("Missing real census checkpoint")
         result, archive = verified(root, r, state, now=now)
-        return {**state, "audit": result, "archive": archive,
+        public = {key: value for key, value in state.items()
+                  if key not in PRIVATE_STATE_FIELDS}
+        public["delta"] = public_delta(state.get("last_delta"))
+        public["last_history"] = public_history(state.get("last_history"))
+        public["snapshots"] = public_snapshots(state.get("snapshots"))
+        return {**public, "audit": result, "archive": archive,
                 "coverage_verified": False, "provider_total_verified": False,
                 "global_snapshot": False, "provider_calls_this_execution": 0}
 
@@ -688,8 +959,7 @@ def _latest_by_identity(rows, *, label):
         if key in seen:
             if seen[key] != digest:
                 raise ValueError(
-                    f"Conflicting {label} observations for identity {identity} "
-                    "at the same observed_at")
+                    f"Conflicting {label} observations at the same observed_at")
             collapsed += 1
             continue
         seen[key] = digest
@@ -1016,6 +1286,11 @@ def adopt_windows(root, directories, pilot_path, *, now):
 
 def _finalize(root, r, claim, *, adapter, read_only, now):
     """Re-read the actual ledger/archive, never trust executor-reported counts."""
+    current = r._read(KEY)
+    if (current is None
+            or current.get("policy_sequence") != claim.get("policy_sequence")
+            or current.get("policy_digest") != claim.get("policy_digest")):
+        raise ValueError("Checkpoint authority changed during the window")
     active = claim["active"]
     directory = root/active["directory"]
     plan = json.loads(read_record(directory/"run.json", 8192))
@@ -1095,7 +1370,8 @@ def _finalize(root, r, claim, *, adapter, read_only, now):
                "reader_state": receipt["reader_state"],
                "aws_services": ["sts", "rolesanywhere", "scheduler"],
                "pilot_ledger": str(path), "publication": publication, "history": history,
-               "sweep": sweep_number, "snapshot": frozen, "delta": delta}
+               "sweep": sweep_number, "snapshot": frozen, "delta": delta,
+               "policy_sequence": claim.get("policy_sequence")}
     target = active.get("goal_target")
     reached = target is not None and result["unique_products_observed"] >= target
     updated = dict(claim, active=None, state="goal-reached" if reached else result["state"],
@@ -1309,6 +1585,8 @@ def reconcile_active(root, *, adapter, now):
         claim = r._read(KEY)
         if claim["active"] is None or claim["active"].get("kind") != "runtime":
             raise ValueError("No active runtime claim")
+        if _policy_guard(root, r, claim, now=now) is not None:
+            raise ValueError("Checkpoint authority is behind durable evidence")
         _finalize(root, r, claim, adapter=adapter, read_only=True, now=now)
     return status(root, now=now)
 
@@ -1377,6 +1655,12 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
     clock = (lambda: now) if clock is None else clock
     with _lock(root), ledger(root) as r:
         result = status(root, now=now)
+        state = r._read(KEY)
+        guard = _policy_guard(root, r, state, now=now)
+        if guard is not None:
+            return {**result, "tick_state": guard, "next_update": None,
+                    "reader_activated": False}
+        _floor_sync(root, state, now=now)
         if result["active"] is not None:
             return {**result, "tick_state": "blocked-active-claim", "next_update": None}
         if result.get("retry_hold") is not None:
@@ -1401,20 +1685,48 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
         if adapter is None:
             return {**result, "tick_state": "blocked-runtime-admission", "next_update": None,
                     "recurrence_authorized": True, "reader_activated": False}
-        state = r._read(KEY)
         digest = hashlib.sha256(encode(approved).encode()).hexdigest()
-        # Renewal (P2): a different digest only takes effect as a renewal.
-        # First adoption keeps the lifetime cumulative cap (baseline 0, so
-        # seed/adoption charges count); a renewal re-bases the cap at the
-        # verified charged total, preserving every previous charge and
-        # charging nothing twice (reservation release stays in _finalize).
-        renewed = state.get("policy_digest") not in (None, digest)
-        if renewed:
-            baseline = state["budget_charged"]
-        elif type(state.get("budget_baseline")) is int:
-            baseline = state["budget_baseline"]
+        # Renewal (P2, anti-replay): a different digest only takes effect as a
+        # renewal with a *new* approval reference. A previously consumed
+        # policy (restored file), or a new date/digest under the approval that
+        # already authorized the current policy, is not a new grant: pause
+        # without charging. First adoption keeps the lifetime cumulative cap
+        # (baseline 0, so seed/adoption charges count); a renewal re-bases the
+        # cap at the verified charged total, preserving every previous charge
+        # (reservation release stays in _finalize) and never resetting them.
+        history = _policy_history(state)
+        sequence = state.get("policy_sequence")
+        if type(sequence) is not int or sequence < 0:
+            raise ValueError("Invalid policy sequence")
+        current = state.get("policy_digest")
+        if current is not None and sequence == 0:
+            # Pre-sequence checkpoint: admit its current policy as sequence 1.
+            sequence = 1
+            if not history:
+                history = [{"sequence": 1, "digest": current,
+                            "approval_ref": state.get("policy_approval_ref")}]
+        if current is None and history:
+            return {**result, "tick_state": "blocked-restored-checkpoint", "next_update": None}
+        if current == digest:
+            renewed = False
+        elif any(item["digest"] == digest for item in history):
+            return {**result, "tick_state": "awaiting-recurring-policy", "next_update": None}
+        elif current is not None:
+            if (approved["approval_ref"] == state.get("policy_approval_ref")
+                    or any(item["approval_ref"] == approved["approval_ref"]
+                           for item in history)):
+                return {**result, "tick_state": "awaiting-recurring-policy", "next_update": None}
+            renewed = True
+            sequence += 1
+            history = (history + [{"sequence": sequence, "digest": digest,
+                                   "approval_ref": approved["approval_ref"]}])[-POLICY_HISTORY_STATE:]
         else:
-            baseline = 0
+            renewed = False
+            sequence = 1
+            history = [{"sequence": sequence, "digest": digest,
+                        "approval_ref": approved["approval_ref"]}]
+        baseline = state["budget_charged"] if renewed else (
+            state["budget_baseline"] if type(state.get("budget_baseline")) is int else 0)
         goal = approved.get("goal_unique_products")
         audit_result = result.get("audit") if isinstance(result.get("audit"), dict) else {}
         sweeps = audit_result.get("sweeps") or []
@@ -1518,8 +1830,10 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
         charges = dict(state["budget_days"])
         for day in days:
             charges[day] = charges.get(day, 0)+count
+        active["policy_sequence"] = sequence
         claim = dict(state, active=active, policy_digest=digest,
                      policy_approval_ref=approved["approval_ref"],
+                     policy_sequence=sequence, policy_history=history,
                      budget_baseline=baseline, sweep_number=sweep_number,
                      sweep_complete=False, snapshots=snapshots_frozen,
                      goal_reached=False,
@@ -1536,6 +1850,7 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
                 and target.get("pages") == 0 and target.get("page_hashes") == []):
             raise ValueError("Existing window receipt requires reconciliation")
         r._txn(r._put(target_key, target, active), r._put(KEY, state, claim))
+        _floor_sync(root, claim, now=now)
         try:
             adapter.execute(root=root, claim=active, archive=Path(state["archive"]), policy_path=policy_path)
             _finalize(root, r, claim, adapter=adapter, read_only=False, now=int(clock()))
@@ -1543,6 +1858,7 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
             blocked = dict(claim, errors=claim["errors"]+1)
             r._txn(r._put(KEY, claim, blocked))
             raise
+        _floor_sync(root, r._read(KEY), now=int(clock()))
     return {**status(root, now=int(clock())), "tick_state": "window-reconciled",
             "next_update": status(root, now=int(clock()))["next_due"]}
 

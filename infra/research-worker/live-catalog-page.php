@@ -49,16 +49,16 @@ try {
     };
     $record=$readReservation($scope);
     if ($record===null) throw new RuntimeException('Reservation denied.');
-    $bindingRef=$record['source_ref'];
-    $verify=static function(array $s) use ($readReservation,$bindingRef): bool {
+    $provenance=$record['source_ref'];
+    $verify=static function(array $s) use ($readReservation,$provenance): bool {
         $r=$readReservation($s);
-        return $r!==null && hash_equals($bindingRef,$r['source_ref']);
+        return $r!==null && hash_equals($provenance,$r['source_ref']);
     };
     require_once '/opt/bakata/live-catalog-credential.php';
     // Fixed-size frame on stdin, only after the authoritative reservation.
     $raw=stream_get_contents(STDIN,4097);
     if (!is_string($raw)) throw new RuntimeException('Credential unavailable.');
-    $token=bakata_live_credential_frame($raw,$store,$bindingRef);
+    $token=bakata_live_credential_frame($raw,$store,$provenance);
     unset($raw);
     if (!$verify($scope)) throw new RuntimeException('Reservation expired.');
     global $wpdb;

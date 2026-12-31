@@ -42,7 +42,7 @@ from .research_live_shape import ShapePlan, ShapeDocker, stage_shape
 from .research_live_shape_boot import boot_shape, PrivateDnsGuard
 from .research_live_stop import EmergencyStop, command, load_intent
 from .research_live_supervisor import DockerRuntime, supervise, terminate_child
-from .research_live_credential_delivery import delivery
+from .research_live_credential_delivery import ADMISSION_SCHEMA, binding_ref, delivery
 from . import research_reader_identity as reader
 from .research_reader_window import _reader_window, control_identity, verify_active_window
 from .storage import encode
@@ -387,6 +387,11 @@ class LiveCensusRuntime:
         local = reader.verify_local(binding, expected_ca_pin=binding["ca_sha256"],
                                     require_crl_readback=True)
         binding_sha = reader.binding_digest(binding)
+        # The configured Dropi secret must belong to the same provider store
+        # as the reserved claim: provenance and credential are separate
+        # commitments and one never stands in for the other.
+        if SECRET.store != claim["plan"]["store"]:
+            raise ValueError("Credential store differs from the reserved claim")
         window = HostWindow(root=root, claim=claim, config=controller_config(self.config_path))
         try:
             prepare_window(window)
@@ -407,10 +412,12 @@ class LiveCensusRuntime:
                     admit()
                     window.egress.grant(verify_runtime=window.verify_runtime)
                     durable(window.directory/"window-admission.json", encode({
-                        "schema": "bakata-census-window-admission-v2",
+                        "schema": ADMISSION_SCHEMA,
                         "policy_digest": receipt["policy_digest"],
                         "watchdog_run": receipt["run"], "watchdog_at": receipt["watchdog_at"],
                         "deadline": receipt["deadline"], "plan": claim["plan"],
+                        "credential_ref": binding_ref(SECRET),
+                        "credential_store": SECRET.store,
                         "reader_binding_sha256": binding_sha,
                         "reader_generation": binding["generation"],
                         "reader_ca_sha256": binding["ca_sha256"],
@@ -656,11 +663,13 @@ def capture_worker():
     with closing(PilotLedger(binding.root/"ledger.sqlite")) as ledger:
         plan = json.loads(read_record(directory/"run.json", 8192))
         if (set(admission) != {"schema", "policy_digest", "watchdog_run", "watchdog_at", "deadline", "plan",
+                               "credential_ref", "credential_store",
                                "reader_binding_sha256", "reader_generation", "reader_ca_sha256",
                                "reader_anchor_arn", "reader_profile_arn", "reader_leaf_serial"}
-                or admission["schema"] != "bakata-census-window-admission-v2"
+                or admission["schema"] != ADMISSION_SCHEMA
                 or admission["plan"] != plan or plan != _plan_from_ledger(ledger)
-                or admission["deadline"] != plan["until"]):
+                or admission["deadline"] != plan["until"]
+                or admission["credential_store"] != plan["store"]):
             raise ValueError("Worker admission differs from reserved ledger")
     # Same captured reader binding as the parent window: digest, pin,
     # generation/serial must match the admission before any session opens.
@@ -691,7 +700,8 @@ def capture_worker():
             db.execute("PRAGMA synchronous=FULL")
             bridge = BridgeArchive(db)
             launch = delivery(ledger, SECRET, secret,
-                DockerPageLauncher(ledger, binding, profile=COMPACT_LAB))
+                DockerPageLauncher(ledger, binding, profile=COMPACT_LAB),
+                admission=admission)
             count = 0
             while ledger.status()["state"] == "ready":
                 wait = max(0, ledger.status()["not_before"]-int(time.time()))

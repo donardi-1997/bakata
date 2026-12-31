@@ -196,6 +196,35 @@ class CheckpointTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must be empty"):
             verify_empty_bridge(archive_path)
 
+    def test_pristine_claim_rejects_nonempty_or_changed_bridge(self):
+        from datetime import datetime, timezone
+        from intelligence.catalog_census_coordinator import verify_pristine_claim
+        from intelligence.dropify_bridge import BridgeArchive
+        from intelligence.dropify_capture import policy
+        archive_path=self.root/"claim-bridge.sqlite"
+        with closing(sqlite3.connect(archive_path)) as db:
+            BridgeArchive(db)
+        archive_path.chmod(0o600)
+        digest=verify_empty_bridge(archive_path)
+        commit="a"*40
+        ref=pristine_source_ref(checkpoint_name="catalog-ci",
+                                archive_sha256=digest,source_commit=commit)
+        claim={"kind":"runtime","predecessor_ledger":None,
+               "plan":policy("pilot-"+"a"*16,"1",1,10,self.now+600,"ci",ref),
+               "initial":{"schema":"bakata-census-pristine-v1",
+                          "checkpoint_name":"catalog-ci","archive":str(archive_path),
+                          "archive_sha256":digest,"source_ref":ref}}
+        self.assertEqual(verify_pristine_claim(claim,executing_source_commit=commit),digest)
+        for changed in ({"archive_sha256":"0"*64},{"source_ref":"0"*64}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                verify_pristine_claim(dict(claim,initial=dict(claim["initial"],**changed)),
+                                      executing_source_commit=commit)
+        with closing(sqlite3.connect(archive_path)) as db:
+            BridgeArchive(db).ingest(self.raw({"run":"pilot-ci","store":"1","page":1}),"ci",
+                                     datetime.fromtimestamp(self.now,timezone.utc))
+        with self.assertRaisesRegex(ValueError,"must be empty"):
+            verify_pristine_claim(claim,executing_source_commit=commit)
+
     def test_historical_read_only_refuses_sidecars(self):
         from intelligence.research_live_pilot import PilotLedger
         root, archive, windows, final = self.traversal_fixture()
