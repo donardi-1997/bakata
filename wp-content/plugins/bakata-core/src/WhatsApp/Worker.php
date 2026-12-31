@@ -51,6 +51,14 @@ final class Worker
         }
         if($lease===null)return ['skipped'=>'lease'];
         $result=['recovered'=>null,'inbox'=>0,'inbox_failed'=>0,'media'=>null,'workflows'=>null,'outbox'=>null,'errors'=>[]];
+        $mediaLease=null;
+        // Only the queue pass owns the worker lease. It is let go before files, whose own lease is released below.
+        $releaseWorker=function()use(&$lease,&$result):void{
+            if($lease===null)return;
+            try{$this->store->releaseLease(self::LEASE_KEY,$lease);}
+            catch(\Throwable $e){$result['errors'][]='release:'.get_class($e);} // the lease simply expires on its own
+            $lease=null;
+        };
         try{
             $start=$this->clock->now();
             $inboxDeadline=$start+intdiv(self::BUDGET_SECONDS,2);
@@ -78,26 +86,40 @@ final class Worker
                     catch(\Throwable $e){$result['errors'][]='campaigns:'.get_class($e);}
             }while($fed>0);
             // Received files last, after everything already waiting, one at a time and outside the inbox job, whose retry
-            // would replay automations. A file starts only while the pass still has room for its slowest case, so it
-            // delays neither this pass nor the next. So that busy passes cannot starve it until Meta drops it, a file
-            // overdue for MEDIA_PATIENCE gets one try in a pass that had no room. Without a source (no access token)
-            // no attempt is spent.
+            // would replay automations. The worker lease is released first, so a slow file never makes the next minute
+            // skip text. Downloads are serialized by their own lease, renewed before each file. A file starts only
+            // while the pass still has room for its slowest case. So that busy passes cannot starve it until Meta drops
+            // it, a file overdue for MEDIA_PATIENCE gets one try in a pass that had no room. Without a source (no access
+            // token) no attempt is spent.
             try{
+                $this->workflows?->pace(null);
+                $releaseWorker();
                 $this->media?->expire();
-                if($this->media!==null&&$this->mediaSource!==null)for($i=0;$i<$limit;$i++){
-                    $room=$this->clock->now()<=$start+self::BUDGET_SECONDS-self::MEDIA_SECONDS;
-                    if((!$room&&$i>0)||!$keepLease())break;
-                    $outcome=$this->media->fetch($this->mediaSource,$room?0:self::MEDIA_PATIENCE);if($outcome===null)break;
-                    $result['media'][$outcome]=($result['media'][$outcome]??0)+1;
-                    if(!$room)break;
+                if($this->media!==null&&$this->mediaSource!==null){
+                    $mediaLease=$this->store->acquireLease(MediaLibrary::LEASE_KEY,MediaLibrary::LEASE_SECONDS);
+                    if($mediaLease!==null){
+                        $keepMedia=fn():bool=>$this->store->renewLease(MediaLibrary::LEASE_KEY,$mediaLease,MediaLibrary::LEASE_SECONDS);
+                        for($i=0;$i<$limit;$i++){
+                            $room=$this->clock->now()<=$start+self::BUDGET_SECONDS-self::MEDIA_SECONDS;
+                            if(!$room&&$i>0)break;
+                            if(!$keepMedia()){$mediaLease=null;break;}
+                            $outcome=$this->media->fetch($this->mediaSource,$room?0:self::MEDIA_PATIENCE);if($outcome===null)break;
+                            $result['media'][$outcome]=($result['media'][$outcome]??0)+1;
+                            if(!$room)break;
+                        }
+                    }
                 }
             }catch(\Throwable $e){$result['errors'][]='media:'.get_class($e);}
         }catch(\Throwable $e){
             $result['errors'][]=get_class($e);
         }finally{
             $this->workflows?->pace(null);
-            try{$this->store->releaseLease(self::LEASE_KEY,$lease);}
-            catch(\Throwable $e){$result['errors'][]='release:'.get_class($e);} // the lease simply expires on its own
+            $releaseWorker();
+            if($mediaLease!==null){
+                try{$this->store->releaseLease(MediaLibrary::LEASE_KEY,$mediaLease);}
+                catch(\Throwable $e){$result['errors'][]='release:'.get_class($e);} // the lease simply expires on its own
+                $mediaLease=null;
+            }
         }
         return $result;
     }

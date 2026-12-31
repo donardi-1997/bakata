@@ -18,11 +18,18 @@ final class MediaLibrary
     public const FREE_FLOOR = 3 * 1024 * 1024 * 1024;
     /** A stored file is never kept or shown longer than this, however long messages are kept. */
     public const MAX_AGE = 180 * 86400;
+    /** Downloads are serialized apart from the queue worker, which heartbeats this lease before each file. */
+    public const LEASE_KEY = 'media:lease';
+    public const LEASE_SECONDS = 150;
     /** How long Meta keeps a received file. */
     private const DEADLINE = 7 * 86400;
-    /** Wait after each failed attempt. They add up to less than 7 days, and a day offline uses about half. */
+    /** The last due time stays this far before Meta's deadline: the overdue gate is an hour, plus cron and pass jitter. */
+    private const RETRY_MARGIN = 2 * 3600;
+    /** Wait after each failed attempt. A late pass is brought back inside the seven-day window. */
     private const RETRY = [300, 1800, 7200, 21600, 43200, 86400, 86400, 172800, 172800];
     private const MAX_ATTEMPTS = 10;
+    /** Two late attempts never become a same-pass burst. */
+    private const MIN_RETRY = 60;
     /** A file or half download nobody owns is removed once it is clearly not in progress. */
     private const ORPHAN_AGE = 3600;
 
@@ -68,14 +75,14 @@ final class MediaLibrary
         if ($this->root === null) { return null; }
         $db = $this->store->db;
         $now = $this->store->clock->now();
-        $row = $db->one('SELECT f.id,f.file,f.mime,f.attempts,m.media FROM ' . $this->t('media_files') . ' f JOIN ' . $this->t('messages') . ' m ON m.id=f.message_id'
+        $row = $db->one('SELECT f.id,f.file,f.mime,f.attempts,f.created_at,m.media FROM ' . $this->t('media_files') . ' f JOIN ' . $this->t('messages') . ' m ON m.id=f.message_id'
             . ' WHERE f.status IN (?,?) AND f.attempts<? AND f.next_attempt_at<=? AND f.created_at>=? ORDER BY f.next_attempt_at,f.id LIMIT 1',
             ['pending', 'no_space', self::MAX_ATTEMPTS, $now - ($waiting > 0 ? $waiting + 1 : 0), $now - self::DEADLINE]);
         if ($row === null) { return null; }
         $id = (int) $row['id'];
         $attempt = (int) $row['attempts'] + 1;
         // Counted before the network call: a process that dies here does not try the same file for ever.
-        $db->update('media_files', ['attempts' => $attempt, 'next_attempt_at' => $now + (self::RETRY[$attempt - 1] ?? 0), 'updated_at' => $now], ['id' => $id]);
+        $db->update('media_files', ['attempts' => $attempt, 'next_attempt_at' => $this->nextAttempt($now, $attempt, (int) $row['created_at']), 'updated_at' => $now], ['id' => $id]);
         try {
             $facts = $source->media((string) (Store::decode((string) $row['media'])['id'] ?? ''));
             $declared = (int) ($facts['file_size'] ?? 0);
@@ -102,6 +109,19 @@ final class MediaLibrary
         }
     }
 
+    /**
+     * On time this is the usual wait. After late passes the wait is cut so the attempts still to come fit before
+     * Meta's deadline, at least MIN_RETRY apart: an outage does not use them up, and a recovery is never a burst.
+     */
+    private function nextAttempt(int $now, int $attempt, int $createdAt): int
+    {
+        if ($attempt >= self::MAX_ATTEMPTS) { return $now; }
+        $due = $now + self::RETRY[$attempt - 1];
+        $remaining = self::MAX_ATTEMPTS - $attempt - 1;
+        $latest = $createdAt + self::DEADLINE - self::RETRY_MARGIN - $remaining * self::MIN_RETRY;
+        return max($now + self::MIN_RETRY, min($due, $latest));
+    }
+
     private function settle(int $id, string $status): string
     {
         $this->store->db->update('media_files', ['status' => $status, 'updated_at' => $this->store->clock->now()], ['id' => $id]);
@@ -110,9 +130,29 @@ final class MediaLibrary
 
     private function room(int $size): bool
     {
-        $used = (int) ($this->store->db->one('SELECT SUM(size) n FROM ' . $this->t('media_files') . ' WHERE status=?', ['stored'])['n'] ?? 0);
+        $used = $this->used();
+        // A restored backup has the rows but not the files: only then are the missing ones given up, once.
+        if ($used + $size > $this->quota && $this->reconcile() > 0) { $used = $this->used(); }
         $free = $this->freeSpace !== null ? (float) ($this->freeSpace)() : (float) disk_free_space((string) $this->root);
         return $used + $size <= $this->quota && $free - $size >= self::FREE_FLOOR;
+    }
+
+    private function used(): int
+    {
+        return (int) ($this->store->db->one('SELECT SUM(size) n FROM ' . $this->t('media_files') . ' WHERE status=?', ['stored'])['n'] ?? 0);
+    }
+
+    /** Marks unavailable the stored rows whose private file is really absent; links, present files and the message stay. */
+    private function reconcile(): int
+    {
+        $gone = 0;
+        foreach ($this->store->db->all('SELECT id,file FROM ' . $this->t('media_files') . ' WHERE status=?', ['stored']) as $row) {
+            $path = $this->path((string) $row['file']);
+            if ($path === null || is_link($path) || file_exists($path)) { continue; }
+            $gone += $this->store->db->update('media_files', ['status' => 'unavailable', 'updated_at' => $this->store->clock->now()],
+                ['id' => (int) $row['id'], 'status' => 'stored']);
+        }
+        return $gone;
     }
 
     private function prepare(): void
