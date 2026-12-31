@@ -94,6 +94,17 @@ ok(state($e,$id)==='too_large'&&files($e)===[],'the real size counts, whatever w
 $e=env([],null,10);$source=new Source('12345678');
 $first=receive($e,'image');pass($e,$source);$second=receive($e,'image');pass($e,$source);
 ok(state($e,$first)==='stored'&&state($e,$second)==='no_space'&&count(files($e))===1&&$source->downloads===1,'the store stops at its total limit');
+// R3-001: a restore can bring back rows without their private files; only the missing file stops counting.
+$e=env([],null,16);$source=new Source('12345678');
+$a=receive($e,'image',user:'CO.restorea',text:'foto a');pass($e,$source);
+$b=receive($e,'image',user:'CO.restoreb',text:'foto b');pass($e,$source);
+$present=$e['root'].'/'.$e['library']->get($b)['file'];
+unlink($e['root'].'/'.$e['library']->get($a)['file']);
+$c=receive($e,'image',user:'CO.restorec',text:'foto c');$next=new Source('abcdefgh');$run=pass($e,$next);
+ok($e['library']->get($a)['status']==='unavailable'&&$e['library']->get($b)['status']==='stored'&&$e['library']->get($c)['status']==='stored'
+    &&is_file($present)&&$next->downloads===1,'R3-001: the missing row stops counting, the present file and new copy survive: '.json_encode($run));
+ok($e['db']->one('SELECT body FROM '.$e['db']->table('messages').' WHERE id=?',[$a])['body']==='foto a'
+    &&$e['library']->get($a)!==null,'R3-001: the message and its row are kept');
 (new Privacy($e['store'],$e['config'],$e['library']))->purge($e['clock']->now()+1);
 $e=env([],static fn():float=>(float)(MediaLibrary::FREE_FLOOR+5));$source=new Source('12345678');
 $id=receive($e,'image');pass($e,$source);
@@ -211,6 +222,30 @@ ok($seen===[],'within the hour the 10 s rule holds');
 for($m=0;$m<3;$m++)$minute();
 ok($seen===[61,62,63],'one per pass, after the send: '.json_encode($seen));
 
+// R4-001: late overdue passes must not push the last attempt beyond Meta's seven days.
+$source=new Source();$source->fail=new TransportException('down');
+[$e,[$id],$minute]=$loaded($source,1);$received=$e['clock']->now();$times=[];$lastDue=0;
+for($m=0;$m<7*1440+5&&$e['library']->get($id)['status']==='pending';$m++){
+    if($e['clock']->now()-$received>=6*86400)$source->fail=null;
+    $lastDue=(int)$e['library']->get($id)['next_attempt_at'];$before=$source->lookups;$minute();
+    if($source->lookups>$before){$times[]=$e['clock']->now()-$received;if($source->lookups>$before+1)ok(false,'R4-001: no same-pass burst');}
+}
+$row=$e['library']->get($id);
+ok($lastDue<=$received+7*86400-Worker::MEDIA_PATIENCE-120,'R4-001: the last attempt is due before Meta expiry, with the overdue/cron margin: '.($lastDue-$received));
+ok($row['status']==='stored'&&$source->downloads===1&&$source->lookups===10&&count($times)===10,'R4-001: the copy arrives on the last attempt and no pass asks twice: '.json_encode($times));
+
+// R4-002: media holds only its own lease, so the next minute's text can still take the worker lease.
+$e=env();$source=new Source();$id=receive($e,'image');
+$workerLease=null;$mediaHeld=false;
+$source->during=static function()use($e,&$workerLease,&$mediaHeld):void{
+    $workerLease=$e['store']->acquireLease(Worker::LEASE_KEY,Worker::LEASE_SECONDS);
+    $mediaHeld=$e['db']->one('SELECT n FROM '.$e['db']->table('counters').' WHERE k=?',['media:lease'])!==null;
+};
+$run=pass($e,$source);
+ok($workerLease!==null,'R4-002: the worker lease is free while media downloads: '.json_encode($run));
+ok($mediaHeld,'R4-002: the media lease stays held during the download');
+ok($e['library']->get($id)['status']==='stored'&&$e['db']->one('SELECT n FROM '.$e['db']->table('counters').' WHERE k=? AND n=?',[Worker::LEASE_KEY,$workerLease])!==null,'R4-002: the file is stored and the media pass releases only its own lease');
+if($workerLease!==null)$e['store']->releaseLease(Worker::LEASE_KEY,$workerLease);
 
 $e=env();$old=receive($e,'image',user:'CO.old');pass($e,new Source('old'));
 $e['clock']->advance(181*86400);$new=receive($e,'image',user:'CO.new');pass($e,new Source('new'));
