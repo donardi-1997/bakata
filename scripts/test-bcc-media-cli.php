@@ -188,11 +188,12 @@ media_cli_ok(is_file($runtime($base)), 'the lease result came from Runtime::runM
 media_cli_write($base . '/wp-load.php', "<?php
 file_put_contents(" . var_export($loaded($base), true) . ", 'loaded');
 ");
-foreach ([['--help'], ['extra']] as $args) {
-    [$rc, $out, $err] = media_cli_run($entry, [], $args);
-    media_cli_ok($rc === 64 && $out === '' && $err === "usage: php bcc-media.php (no arguments)\n", "{$args[0]} is a usage error (rc=$rc out=$out err=$err)");
+foreach ([[[], '--help'], [[], 'extra'], [['-d', 'variables_order=EGPC'], '--help'], [['-d', 'register_argc_argv=0'], '--help']] as [$settings, $arg]) {
+    [$rc, $out, $err] = media_cli_run($entry, $settings, [$arg]);
+    $label = implode(' ', [...$settings, $arg]);
+    media_cli_ok($rc === 64 && $out === '' && $err === "usage: php bcc-media.php (no arguments)\n"
+        && !file_exists($loaded($base)), "$label is refused before wp-load (rc=$rc out=$out err=$err)");
 }
-media_cli_ok(!file_exists($loaded($base)), 'arguments are refused before wp-load');
 
 $wipe($root);
 echo "BCC media CLI: OK\n";

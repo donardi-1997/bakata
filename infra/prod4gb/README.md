@@ -161,8 +161,9 @@ install repeats the service and login checks. A failure removes only the units
 and boot enablement created by that run; an installed pinned unit is left alone
 and a timer that was already active stays active.
 
-The media CLI takes no arguments (`--help` included): it exits `64` with a usage
-line before loading WordPress. The service treats only `75` (another pass holds
+The media CLI takes no arguments. It exits `64` with a usage line before loading
+WordPress if given arguments (including `--help`) or if PHP does not expose the
+argument count. The service treats only `75` (another pass holds
 a lock) as a skip; a container lock that cannot be opened or locked exits `1`
 with `media-lock-failed`.
 
