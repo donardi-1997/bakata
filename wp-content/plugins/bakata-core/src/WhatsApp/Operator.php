@@ -105,35 +105,88 @@ final class Operator
         return $row;
     }
 
-    /** Whether the file's own structure reaches its end, so a cut transfer is not sent. Reads headers only. */
+    /**
+     * Whether the file has the structure of a photo or video and reaches its end, so a cut or hollow file is not sent.
+     * Reads headers only: nothing is decoded.
+     */
     private static function complete(string $bytes,string $mime): bool
     {
-        $size=strlen($bytes);
-        if($mime==='image/jpeg'){
-            // Skip header segments (an EXIF thumbnail has its own end marker), then look for the end after the scan starts.
-            for($at=2;$at+4<=$size&&$bytes[$at]==="\xFF";){
-                $marker=ord($bytes[$at+1]);
-                if($marker===0xDA)return strpos($bytes,"\xFF\xD9",$at+2)!==false; // phones may append data after it
-                $at+=match(true){$marker===0xFF=>1,$marker===0x01||($marker>=0xD0&&$marker<=0xD7)=>2,default=>2+unpack('n',$bytes,$at+2)[1]};
+        return match($mime){'image/jpeg'=>self::completeJpeg($bytes),'image/png'=>self::completePng($bytes),default=>self::completeMp4($bytes)};
+    }
+
+    /** A frame header with dimensions, then a scan header, scan data and the end marker. */
+    private static function completeJpeg(string $bytes): bool
+    {
+        $size=strlen($bytes);$frame=false;
+        // Segments are skipped whole: an EXIF thumbnail has its own frame, scan and end marker.
+        for($at=2;$at+4<=$size&&$bytes[$at]==="\xFF";){
+            $marker=ord($bytes[$at+1]);
+            if($marker===0xFF){$at++;continue;} // fill byte
+            if($marker===0x01||($marker>=0xD0&&$marker<=0xD7)){$at+=2;continue;} // markers without a length
+            $length=unpack('n',$bytes,$at+2)[1];
+            if($marker===0xD8||$marker===0xD9||$length<2||$length>$size-$at-2)return false;
+            if($marker>=0xC0&&$marker<=0xCF&&!in_array($marker,[0xC4,0xC8,0xCC],true)){ // start of frame
+                if($length<11||$length!==8+3*ord($bytes[$at+9])||unpack('n',$bytes,$at+5)[1]===0||unpack('n',$bytes,$at+7)[1]===0)return false;
+                $frame=true;
             }
-            return false;
-        }
-        if($mime==='image/png'){
-            for($at=8;$at+12<=$size;$at+=12+$length){
-                $length=unpack('N',$bytes,$at)[1];
-                if(substr($bytes,$at+4,4)==='IEND')return $length===0;
+            if($marker===0xDA){
+                $components=$length>=8?ord($bytes[$at+4]):0;
+                if(!$frame||$components<1||$components>4||$length!==6+2*$components)return false;
+                $data=$at+2+$length;
+                $end=strpos($bytes,"\xFF\xD9",$data); // phones may append data after it
+                // The scan must start with data, not with another marker (FF 00 is an escaped data byte).
+                return $end!==false&&$end>$data&&($bytes[$data]!=="\xFF"||$bytes[$data+1]==="\0");
             }
-            return false;
+            $at+=2+$length;
         }
-        $moov=false;
-        for($at=0;$at+8<=$size;$at+=$length){
+        return false;
+    }
+
+    /** IHDR first with dimensions, at least one IDAT with data, then IEND. */
+    private static function completePng(string $bytes): bool
+    {
+        $size=strlen($bytes);$data=false;
+        if($size<33||substr($bytes,8,8)!=="\0\0\0\x0DIHDR"||unpack('N',$bytes,16)[1]===0||unpack('N',$bytes,20)[1]===0)return false;
+        for($at=33;$at+12<=$size;$at+=12+$length){
+            $length=unpack('N',$bytes,$at)[1];$type=substr($bytes,$at+4,4);
+            if($type==='IEND')return $length===0&&$data;
+            $data=$data||($type==='IDAT'&&$length>0);
+        }
+        return false;
+    }
+
+    /** Boxes covering the whole file, among them a moov with a track that has media (mdia) and an mdat with data. */
+    private static function completeMp4(string $bytes): bool
+    {
+        $moov=$mdat=false;
+        $boxes=self::boxes($bytes,0,strlen($bytes));
+        foreach($boxes as $type=>[$from,$to]){
+            if($type==='mdat')$mdat=$mdat||$to>$from;
+            if($type!=='moov')continue;
+            foreach(self::boxes($bytes,$from,$to) as $child=>[$start,$end]){
+                if($child!=='trak')continue;
+                foreach(self::boxes($bytes,$start,$end) as $inner=>$range)$moov=$moov||$inner==='mdia';
+            }
+        }
+        return $boxes->getReturn()&&$moov&&$mdat;
+    }
+
+    /**
+     * The MP4 boxes between two offsets, as type => [payload start, payload end], without copying their contents.
+     * Returns whether they fill the range exactly.
+     *
+     * @return \Generator<string,array{0:int,1:int},mixed,bool>
+     */
+    private static function boxes(string $bytes,int $at,int $end): \Generator
+    {
+        for(;$at+8<=$end;$at+=$length){
             $length=unpack('N',$bytes,$at)[1];$header=8;
-            if($length===1&&$at+16<=$size){$length=unpack('J',$bytes,$at+8)[1];$header=16;}
-            elseif($length===0)$length=$size-$at; // the last box runs to the end of the file
-            if($length<$header||$length>$size-$at)return false;
-            $moov=$moov||substr($bytes,$at+4,4)==='moov';
+            if($length===1&&$at+16<=$end){$length=unpack('J',$bytes,$at+8)[1];$header=16;}
+            elseif($length===0)$length=$end-$at; // the last box runs to the end
+            if($length<$header||$length>$end-$at)return false;
+            yield substr($bytes,$at+4,4)=>[$at+$header,$at+$length];
         }
-        return $moov&&$at===$size;
+        return $at===$end;
     }
 
     /** The open chat a person attends, with its customer, while free-form messages are still allowed. @return array{0:array,1:array} */

@@ -143,7 +143,16 @@ function op_rejected(array $e,callable $fn,string $class,string $code,string $la
     try{$fn();}catch(Throwable $x){op($x instanceof $class&&$x->getMessage()===$code,$label.': '.get_class($x).' '.$x->getMessage());op($state()===$before,$label.' left a trace');return;}
     op(false,$label.' did not throw');
 }
-$jpeg="\xFF\xD8\xFF\xE0\x00\x10JFIF\x00synthetic\xFF\xDA\x00\x02x\xFF\xD9";$png="\x89PNG\r\n\x1a\n\0\0\0\0IEND\xAE\x42\x60\x82";$mp4="\0\0\0\x10ftypmp42\0\0\0\0\0\0\0\x08moov\0\0\0\0mdat";
+// Smallest files with the real structure of a photo and a video; no decoder is involved.
+$sof="\xFF\xC0\x00\x0B\x08\x00\x01\x00\x01\x01\x01\x11\x00";$sos="\xFF\xDA\x00\x08\x01\x01\x00\x00\x3F\x00";
+$jfif="\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00";$jpeg=$jfif.$sof.$sos."synthetic\xFF\xD9";
+$chunk=static fn(string $type,string $data=''):string=>pack('N',strlen($data)).$type.$data.pack('N',crc32($type.$data));
+$signature="\x89PNG\r\n\x1a\n";$ihdr=$chunk('IHDR',pack('NNC5',1,1,8,0,0,0,0));$idat=$chunk('IDAT',"\x78\x9c\x63\x60\x00\x00\x00\x02\x00\x01");$iend=$chunk('IEND');
+$png=$signature.$ihdr.$idat.$iend;
+$box=static fn(string $type,string $data=''):string=>pack('N',8+strlen($data)).$type.$data;
+$wide=static fn(string $type,string $data):string=>pack('N',1).$type.pack('J',16+strlen($data)).$data;
+$ftyp=$box('ftyp',"mp42\0\0\0\0");$trak=$box('trak',$box('tkhd',str_repeat("\0",84)).$box('mdia',$box('mdhd')));$moov=$box('moov',$box('mvhd',str_repeat("\0",100)).$trak);
+$mdat=$box('mdat','frames');$mp4=$ftyp.$moov.$mdat;$open=$ftyp.$moov."\0\0\0\0mdatframes"; // a last box of size 0 runs to the end
 $sized=static fn(string $head,int $size):string=>$head.str_repeat('a',$size-strlen($head));
 
 $e=op_media(op_env());$chat=op_conversation($e,'CO.media','human',600);$id=(int)$chat['id'];$token=bin2hex(random_bytes(16));
@@ -192,20 +201,37 @@ op(op_files($e)===[]&&op_count($e,'media_files')===0,'the 180-day sweep removes 
 $e=op_media(op_env());$chat=op_conversation($e,'CO.limits','human',600);$id=(int)$chat['id'];
 $send=static fn(string $bytes,string $caption='',?int $conversation=null)=>Operator::sendMedia($e['store'],$conversation??$id,$bytes,$caption,'wp:7',bin2hex(random_bytes(16)),$e['library']);
 op($send($sized($jpeg,5*1024*1024))['kind']==='image','a photo of exactly 5 MB');
-op($send($sized($mp4,16*1024*1024))['kind']==='video','a video of exactly 16 MB');
+op($send($sized($open,16*1024*1024))['kind']==='video','a video of exactly 16 MB');
 op($send($png,str_repeat('ñ',1024))['kind']==='image','a caption of 1024 characters');
-foreach(['isom','iso2','mp41','avc1','M4V '] as $brand)op($send("\0\0\0\x10ftyp".$brand."\0\0\0\0\0\0\0\x08moov")['kind']==='video','MP4 brand '.$brand);
+op($send($png,str_repeat('🐶',1024))['kind']==='image','a caption of 1024 supplementary-plane characters');
+foreach(['isom','iso2','mp41','avc1','M4V '] as $brand)op($send($box('ftyp',$brand."\0\0\0\0").$moov.$mdat)['kind']==='video','MP4 brand '.$brand);
 foreach([
     ['','empty_file'],['GIF89a...','unsupported_type'],['%PDF-1.4','unsupported_type'],['plain text photo.jpg','unsupported_type'],
     ["\x00\x00\x00\x14ftypqt  ",'unsupported_type'],["\x00\x00\x00\x18ftypheic",'unsupported_type'],["\x00\x00\x00\x18ftypM4A ",'unsupported_type'],["\x00\x00\x00\x18ftyp3gp4",'unsupported_type'],
-    [$sized($jpeg,5*1024*1024+1),'image_too_large'],[$sized($png,5*1024*1024+1),'image_too_large'],[$sized($mp4,16*1024*1024+1),'video_too_large'],
+    [$sized($jpeg,5*1024*1024+1),'image_too_large'],[$sized($png,5*1024*1024+1),'image_too_large'],[$sized($open,16*1024*1024+1),'video_too_large'],
 ] as $n=>[$bytes,$code])op_rejected($e,fn()=>$send($bytes),InvalidArgumentException::class,$code,"rejected file $n $code");
-// Truncated files: a good signature is not enough.
-foreach(['JPEG without end'=>substr($jpeg,0,-2),'JPEG cut in a header'=>substr($jpeg,0,10),'JPEG thumbnail end only'=>"\xFF\xD8\xFF\xE1\x00\x04\xFF\xD9\xFF\xDA\x00\x02x",
-    'PNG without IEND'=>substr($png,0,-12),'PNG cut in IEND'=>substr($png,0,-1),'MP4 cut box'=>substr($mp4,0,20),'MP4 short mdat'=>substr($mp4,0,24)."\0\0\0\x20mdatx",
-    'MP4 without moov'=>substr($mp4,0,16)."\0\0\0\0mdat",'MP4 stray bytes'=>substr($mp4,0,24).'xx'] as $label=>$bytes)op_rejected($e,fn()=>$send($bytes),InvalidArgumentException::class,'damaged_file',$label);
-op($send($jpeg."motion photo")['kind']==='image'&&$send(substr($mp4,0,24)."\0\0\0\x01mdat\0\0\0\0\0\0\0\x11x")['kind']==='video','JPEG trailing bytes and a 64-bit MP4 box');
+// Truncated or hollow files: a good signature and an end marker are not enough.
+$zeroWidth=substr_replace($sof,"\0\0",7,2);$zeroHeight=substr_replace($sof,"\0\0",5,2);
+foreach(['JPEG without end'=>substr($jpeg,0,-2),'JPEG cut in a header'=>substr($jpeg,0,10),'JPEG thumbnail end only'=>"\xFF\xD8\xFF\xE1\x00\x04\xFF\xD9".$sof.$sos.'x',
+    'JPEG scan and end markers only'=>"\xFF\xD8\xFF\xDA\x00\x02x\xFF\xD9",'JPEG without a frame header'=>$jfif.$sos."x\xFF\xD9",'JPEG frame after the scan'=>$jfif.$sos."x".$sof."\xFF\xD9",
+    'JPEG zero width'=>$jfif.$zeroWidth.$sos."x\xFF\xD9",'JPEG zero height'=>$jfif.$zeroHeight.$sos."x\xFF\xD9",'JPEG short frame header'=>$jfif."\xFF\xC0\x00\x04\x08\x00".$sos."x\xFF\xD9",
+    'JPEG empty scan header'=>$jfif.$sof."\xFF\xDA\x00\x02x\xFF\xD9",'JPEG scan header of the wrong length'=>$jfif.$sof.substr_replace($sos,"\x03",4,1)."x\xFF\xD9",
+    'JPEG without scan data'=>$jfif.$sof.$sos."\xFF\xD9",'JPEG segment past the end'=>$jfif."\xFF\xE1\xFF\xFF",
+    'PNG without IEND'=>substr($png,0,-12),'PNG cut in IEND'=>substr($png,0,-1),'PNG end only'=>$signature.$iend,'PNG without IDAT'=>$signature.$ihdr.$iend,'PNG empty IDAT'=>$signature.$ihdr.$chunk('IDAT').$iend,
+    'PNG IHDR not first'=>$signature.$chunk('tEXt','a').$ihdr.$idat.$iend,'PNG short IHDR'=>$signature.$chunk('IHDR',pack('NN',1,1)).$idat.$iend,
+    'PNG zero width'=>$signature.$chunk('IHDR',pack('NNC5',0,1,8,0,0,0,0)).$idat.$iend,'PNG zero height'=>$signature.$chunk('IHDR',pack('NNC5',1,0,8,0,0,0,0)).$idat.$iend,
+    'MP4 cut box'=>substr($mp4,0,20),'MP4 short mdat'=>$ftyp.$moov.substr($mdat,0,-1),'MP4 without moov'=>$ftyp.$mdat,'MP4 without mdat'=>$ftyp.$moov,'MP4 stray bytes'=>$mp4.'xx',
+    'MP4 empty moov'=>$ftyp.$box('moov').$mdat,'MP4 moov without trak'=>$ftyp.$box('moov',$box('mvhd')).$mdat,'MP4 trak without mdia'=>$ftyp.$box('moov',$box('trak',$box('tkhd'))).$mdat,
+    'MP4 mdia outside trak'=>$ftyp.$box('moov',$box('trak').$box('mdia')).$mdat,'MP4 trak past moov'=>$ftyp.$box('moov',pack('N',999).'trak'.$box('mdia')).$mdat,
+    'MP4 empty mdat'=>$ftyp.$moov.$box('mdat')] as $label=>$bytes)op_rejected($e,fn()=>$send($bytes),InvalidArgumentException::class,'damaged_file',$label);
+// What phones, cameras and editors really write.
+$progressive=substr_replace($sof,"\xC2",1,1);
+foreach(['JPEG trailing bytes'=>$jpeg."motion photo",'progressive JPEG with two scans'=>$jfif.$progressive.$sos."a\xFF\x00".$sos."b\xFF\xD9",'JPEG fill bytes'=>$jfif."\xFF\xFF".$sof.$sos."x\xFF\xD9",
+    'moov after mdat'=>$ftyp.$mdat.$moov,'free boxes and an empty mdat beside the full one'=>$ftyp.$box('free').$box('mdat').$mdat.$moov,
+    '64-bit boxes'=>$ftyp.$wide('mdat','frames').$wide('moov',$wide('trak',$wide('mdia','')))] as $label=>$bytes)
+    op($send($bytes)['status']==='queued',$label);
 op_rejected($e,fn()=>$send($jpeg,str_repeat('ñ',1025)),InvalidArgumentException::class,'caption_too_long','long caption');
+op_rejected($e,fn()=>$send($jpeg,str_repeat('🐶',1025)),InvalidArgumentException::class,'caption_too_long','long supplementary-plane caption');
 op_rejected($e,fn()=>$send($jpeg,"\xE1\xFF"),InvalidArgumentException::class,'invalid_text','malformed caption');
 op_rejected($e,fn()=>$send($jpeg,'',999),InvalidArgumentException::class,'conversation_not_found','unknown conversation');
 $ai=op_conversation($e,'CO.ai','ai',600);$stale=op_conversation($e,'CO.stale','human',86400);$silent=op_conversation($e,'CO.silent','human',null);

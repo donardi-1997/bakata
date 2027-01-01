@@ -6,9 +6,12 @@
 # The limits are one wp-admin/.htaccess in the WordPress data volume (the image runs PHP inside Apache, without a
 # php.ini: 2M and 8M). The volume survives releases, which re-create the container and would lose a PHP ini written
 # into it. Nothing is restarted or reloaded: Apache reads the file on each request. The public side keeps 2M and 8M.
-#   --check     read-only: whether the file is there, and whether nginx accepts a body of 18 MiB
+#   --check     changes no setting: whether the file is there and whether nginx accepts a body of 18 MiB. With the
+#               file in place it also asks PHP for the limits (a probe file that is removed at once), and it exits
+#               with an error if they do not hold: the file being there does not prove the limits.
 #   --apply     writes the file, then proves three things: nginx accepts 18 MiB, PHP answers 17M/20M in wp-admin
-#               (a probe file that is removed at once) and login still answers. A failure removes what this run wrote.
+#               (a probe file that is removed at once) and login still answers. Any failure after the file is
+#               installed removes what this run wrote.
 #   --rollback  removes the file, only if it is exactly the one this script writes
 # A wp-admin/.htaccess with any other content, or a link, is never touched.
 set -euo pipefail
@@ -63,7 +66,12 @@ nginx_accepts() {
 }
 
 PROBE=; TMP=; CREATED=0
-cleanup() { [ -z "$PROBE" ] || rm -f -- "$PROBE"; [ -z "$TMP" ] || rm -f -- "$TMP"; }
+# On every exit: temporary files go, and a run that did not finish takes back what it installed, whatever stopped it.
+cleanup() {
+  [ -z "$PROBE" ] || rm -f -- "$PROBE" || echo "ALTO: no se pudo quitar $PROBE. Avisa ya." >&2
+  [ -z "$TMP" ] || rm -f -- "$TMP" || echo "could not remove $TMP" >&2
+  if [ "$CREATED" = 1 ]; then undo || true; echo "ALTO: no se aplico; los limites siguen como antes." >&2; fi
+}
 undo() {
   # Only the file this run wrote, and only while it is still that file.
   if [ "$CREATED" = 1 ] && [ "$(state)" = applied ]; then
@@ -79,15 +87,23 @@ on_signal() { undo || true; exit 130; }
 effective() {
   NOW=
   PROBE=$(mktemp "$ADMIN/bakata-limits-XXXXXXXXXXXX.php") || return 0
-  printf '%s\n' '<?php echo ini_get("upload_max_filesize"), " ", ini_get("post_max_size");' > "$PROBE"
-  chmod 644 "$PROBE"
+  { printf '%s\n' '<?php echo ini_get("upload_max_filesize"), " ", ini_get("post_max_size");' > "$PROBE" && chmod 644 "$PROBE"; } || return 0
   NOW=$(docker exec "$WP" curl -sS --max-time 20 "http://127.0.0.1/wp-admin/${PROBE##*/}" 2>/dev/null) || NOW=
-  rm -f -- "$PROBE"
+  if rm -f -- "$PROBE"; then PROBE=; else NOW=; fi
 }
 
 if [ "$MODE" = --check ]; then
   case "$(state)" in
-    applied) echo "ESTADO: el limite de subida YA esta aplicado (17M y 20M en wp-admin)." ;;
+    applied)
+      trap cleanup EXIT; trap on_signal INT TERM HUP
+      why=
+      nginx_accepts || why="nginx no acepta el tamano"
+      if [ -z "$why" ]; then
+        effective
+        [ "$NOW" = "17M 20M" ] || why="PHP no aplica 17M y 20M en wp-admin (respondio: ${NOW:-nada})"
+      fi
+      [ -z "$why" ] || { echo "ESTADO: el archivo del limite esta presente, pero los limites quedan NO verificados: $why."; exit 1; }
+      echo "ESTADO: limite aplicado y verificado: nginx acepta 18 MiB y PHP usa 17M y 20M en wp-admin." ;;
     different) echo "ESTADO: hay un wp-admin/.htaccess DISTINTO del esperado; --apply no lo tocaria." ;;
     missing)
       nginx_accepts || { echo "ESTADO: NO listo, nginx no acepta el tamano. No se cambio nada."; exit 1; }

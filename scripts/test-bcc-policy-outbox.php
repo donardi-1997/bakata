@@ -27,7 +27,7 @@ $media=static function(string $kind,int $inboundAgo=60) use($root):array{
     $library=new MediaLibrary($st,$root,static fn():float=>1e12);
     $c=$st->contact('CO.media','573001112233','Ana');$con=$st->conversation((int)$c['id']);$db->update('contacts',['last_inbound_at'=>$clock->now()-60],['id'=>(int)$c['id']]);
     $st->setMode((int)$con['id'],'human',null,'test');
-    $bytes=$kind==='video'?"\0\0\0\x10ftypmp42\0\0\0\0\0\0\0\x08moov":"\xFF\xD8\xFF\xDA\x00\x02synthetic\xFF\xD9";
+    $bytes=$kind==='video'?"\0\0\0\x10ftypmp42\0\0\0\0\0\0\0\x18moov\0\0\0\x10trak\0\0\0\x08mdia\0\0\0\0mdatframes":"\xFF\xD8\xFF\xC0\x00\x0B\x08\x00\x01\x00\x01\x01\x01\x11\x00\xFF\xDA\x00\x08\x01\x01\x00\x00\x3F\x00synthetic\xFF\xD9";
     $row=Operator::sendMedia($st,(int)$con['id'],$bytes,'Mira','wp:7',null,$library);
     $db->update('contacts',['last_inbound_at'=>$clock->now()-$inboundAgo],['id'=>(int)$c['id']]);
     $dispatcher=new Dispatcher($st,$policy,$cfg,$clock,new CloudSender(new CloudApi($cfg,$http),$cfg,$library),new CircuitBreaker($st,$cfg,$clock),new BudgetGuard($st,$cfg));

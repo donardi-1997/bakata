@@ -254,7 +254,8 @@ Se adjunta una foto (JPEG o PNG, 5 MB) o un video (MP4, 16 MB). La imagen de Wor
 `php.ini`: 2M por archivo y 8M por envío. `infra/prod4gb/install-chat-upload-limits.sh` los sube a
 17M y 20M **solo en `wp-admin/`**, con un `wp-admin/.htaccess` en el volumen de datos (los releases
 lo conservan). Lo corre la dueña como root: primero `--check`, luego `--apply`; `--rollback` lo quita.
-No reinicia nada y no toca un `.htaccess` distinto del suyo. Estado: **aún no ejecutado en el host**.
+No reinicia nada y no toca un `.htaccess` distinto del suyo. Con el archivo ya puesto, `--check` vuelve a
+probar nginx y PHP y termina con error si los límites no se cumplen. Estado: **aún no ejecutado en el host**.
 
 El worker sube el video con un plazo de 60 s y envía el mensaje con 15 s, dentro del bloqueo del envío
 (120 s) y del lease (150 s). Pide a WordPress más memoria antes de subirlo. Si el resultado de la

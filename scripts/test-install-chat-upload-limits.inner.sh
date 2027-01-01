@@ -34,6 +34,28 @@ case "$*" in
   *) exec /usr/bin/curl "$@" ;;
 esac
 SH
+# Each of these breaks one step of the PHP probe when PROBE_FAIL names it.
+cat > /tmp/shim/mktemp <<'SH'
+#!/bin/bash
+if [[ ${1:-} == */bakata-limits-* ]]; then
+  case "${PROBE_FAIL:-}" in
+    create) exit 1 ;;
+    write) p=${1/XXXXXXXXXXXX/full}; ln -s /dev/full "$p"; echo "$p"; exit 0 ;;
+  esac
+fi
+exec /usr/bin/mktemp "$@"
+SH
+cat > /tmp/shim/chmod <<'SH'
+#!/bin/bash
+[[ ${PROBE_FAIL:-} == chmod && $* == */bakata-limits-* ]] && exit 1
+exec /bin/chmod "$@"
+SH
+cat > /tmp/shim/rm <<'SH'
+#!/bin/bash
+# Fails once, so the script's own cleanup can still be seen working.
+if [[ ${PROBE_FAIL:-} == remove && $* == */bakata-limits-* && ! -e /tmp/rm-failed ]]; then touch /tmp/rm-failed; exit 1; fi
+exec /bin/rm "$@"
+SH
 chmod +x /tmp/shim/*
 export PATH=/tmp/shim:$PATH BCC_REHEARSAL=1 HOST=ip-test WP=fake VOL=$WEB LOCK=/tmp/ops.lock
 run(){ bash $SCRIPT "$@" 2>&1; }
@@ -48,7 +70,14 @@ out=$(run --apply) || fail "apply: $out"; has "$out" "17M"; [ "$(probes)" = 0 ] 
 [ "$(upload /wp-admin/t-upload.php)" = "0 16777216 17M 20M" ] || fail "admin upload: $(upload /wp-admin/t-upload.php)"
 [ "$(upload /t-upload.php)" = "none 0 2M 8M" ] || fail "public limits changed: $(upload /t-upload.php)"
 echo "ok apply: 16 MiB arrives in wp-admin, the public side keeps 2M/8M"
-has "$(run)" "YA esta aplicado"; before=$(stat -c '%i %Y' $DEST); out=$(run --apply) || fail "repeat: $out"; has "$out" "ya estaba"
+out=$(run) || fail "check when applied: $out"; has "$out" "verificado"; [ "$(probes)" = 0 ] || fail "check left a probe"
+[ "$(cat /tmp/nginx-bytes)" -ge 17825792 ] || fail "check did not ask nginx when applied"
+out=$(NGINX_CODE=413 run) && fail "check accepted a small nginx limit"; has "$out" "NO verificados"
+out=$(FAKE_PROBE='2M 8M' run) && fail "check accepted limits without effect"; has "$out" "NO verificados"; has "$out" "2M 8M"
+out=$(RUNNING=false FAKE_PROBE=' ' run) && fail "check accepted a stopped container"; has "$out" "NO verificados"
+out=$(PROBE_FAIL=write run) && fail "check accepted a probe it could not write"; has "$out" "NO verificados"
+[ -f $DEST ] && [ "$(probes)" = 0 ] || fail "check changed something"; echo "ok check verifies an applied limit"
+before=$(stat -c '%i %Y' $DEST); out=$(run --apply) || fail "repeat: $out"; has "$out" "ya estaba"
 [ "$before" = "$(stat -c '%i %Y' $DEST)" ] || fail "repeat rewrote the file"; echo "ok repeat"
 out=$(LOGIN_CODE=500 run --apply) && fail "repeat accepted a broken login"; [ -f $DEST ] || fail "a repeat removed what an earlier run installed"; echo "ok repeat never undoes"
 out=$(run --rollback) || fail "rollback: $out"; has "$out" "2M"; absent rollback
@@ -62,6 +91,10 @@ out=$(LOGIN_CODE=500 run --apply) && fail "apply with broken login"; absent logi
 out=$(FAKE_PROBE='2M 8M' run --apply) && fail "apply without effect"; absent no-effect
 out=$(INTERRUPT=1 setsid -w bash $SCRIPT --apply 2>&1) && fail "interrupted apply succeeded"; absent interrupted
 echo "ok every failed check and an interruption undo the change"
+for step in create write chmod remove; do
+  rm -f /tmp/rm-failed; out=$(PROBE_FAIL=$step run --apply) && fail "apply with a probe $step failure"; has "$out" "ALTO"; absent "probe-$step"
+done
+echo "ok a probe that cannot be created, written or removed undoes the change"
 out=$(RUNNING=false run --apply) && fail "apply with stopped container"; absent stopped
 out=$(HOST=other run --apply) && fail "apply on another host"; has "$out" "wrong host"; absent host
 out=$(flock -x $LOCK bash $SCRIPT --apply 2>&1) && fail "apply while locked"; absent locked

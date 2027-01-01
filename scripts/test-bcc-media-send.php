@@ -95,7 +95,7 @@ foreach([[],$file('',UPLOAD_ERR_NO_FILE)] as $files){
 }
 $before=$state();ok($post('  ')===['reply_invalid',$chat]&&$state()===$before,'an empty text is still refused');
 
-$jpeg="\xFF\xD8\xFF\xE0\x00\x06jpeg\xFF\xDA\x00\x02x\xFF\xD9";$mp4="\0\0\0\x18ftypisom".str_repeat("\0",12)."\0\0\0\x08moov\0\0\0\0mdat";
+$jpeg="\xFF\xD8\xFF\xC0\x00\x0B\x08\x00\x01\x00\x01\x01\x01\x11\x00\xFF\xDA\x00\x08\x01\x01\x00\x00\x3F\x00synthetic\xFF\xD9";$mp4="\0\0\0\x10ftypisom\0\0\0\0\0\0\0\x18moov\0\0\0\x10trak\0\0\0\x08mdia\0\0\0\0mdatframes";
 $before=$state();ok($post(' Mira <b>esto</b> ',$file($jpeg))===['reply_sent',$chat],'a photo is queued');
 ok($state()===['outbox'=>$before['outbox']+1,'messages'=>$before['messages']+1,'media_files'=>$before['media_files']+1,'files'=>$before['files']+1]&&$last()['kind']==='image','one photo stored and queued');
 $photo=(int)$db->one('SELECT MAX(message_id) n FROM '.$db->table('media_files'))['n'];
@@ -124,6 +124,8 @@ foreach($cases as $code=>[$uploads,$say]){
 }
 $before=$state();ok($post('',$file(str_pad($mp4,16*1048576,'x')))[0]==='reply_sent'&&$state()['files']===$before['files']+1,'exactly 16 MB of video is taken');
 $before=$state();ok($post(str_repeat('a',1025),$file($jpeg))===['reply_caption_too_long',$chat]&&$state()===$before&&str_contains($notice('reply_caption_too_long'),'1.024'),'a long caption');
+$before=$state();ok($post(str_repeat('🐶',1025),$file($jpeg))===['reply_caption_too_long',$chat]&&$state()===$before,'a long supplementary-plane caption');
+$before=$state();ok($post(str_repeat('🐶',1024),$file($jpeg))===['reply_sent',$chat]&&$state()['files']===$before['files']+1,'1024 supplementary-plane characters are taken');
 $before=$state();ok($post("\xC3\x28",$file($jpeg))===['reply_caption_invalid',$chat]&&$state()===$before&&$notice('reply_caption_invalid')!=='','an unreadable caption');
 $GLOBALS['limit']=2*1048576;
 ok(str_contains($notice('reply_file_too_big'),'lo que el servidor acepta hoy (2 MB)'),'the error names the lower server limit');

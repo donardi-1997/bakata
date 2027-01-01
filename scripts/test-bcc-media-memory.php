@@ -39,7 +39,7 @@ $st->setMode((int)$con['id'],'human',null,'test');
 $dispatcher=new Dispatcher($st,$policy,$cfg,$clock,new CloudSender(new CloudApi($cfg,$http),$cfg,$library),new CircuitBreaker($st,$cfg,$clock),new BudgetGuard($st,$cfg));
 
 // The panel: the request holds the file it read while it stores and queues it.
-$bytes=str_pad("\0\0\0\x10ftypmp42\0\0\0\0\0\0\0\x08moov\0\0\0\0mdat",Operator::MAX_VIDEO,'v');
+$bytes=str_pad("\0\0\0\x10ftypmp42\0\0\0\0\0\0\0\x18moov\0\0\0\x10trak\0\0\0\x08mdia\0\0\0\0mdatframes",Operator::MAX_VIDEO,'v');
 $before=memory_get_usage();memory_reset_peak_usage();
 $row=Operator::sendMedia($st,(int)$con['id'],$bytes,'Mira','wp:7',null,$library);
 $panel=memory_get_peak_usage()-$before;
