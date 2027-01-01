@@ -39,8 +39,11 @@ final class CloudSender implements Sender
     /** Uploads the private file the intent names and builds the message around the id Meta gives it. */
     private function uploaded(string $kind,array $payload): array
     {
-        $bytes=$this->media?->read((string)($payload['_file']??''))??throw new MediaMissingException('Private media file not found.');
-        $id=$this->api->uploadMedia($bytes,(string)($payload['_mime']??''));
+        // A video is held twice while it uploads: give the worker the same room wp-admin has.
+        if(function_exists('wp_raise_memory_limit'))\wp_raise_memory_limit('admin');
+        // The file is handed straight over: a copy kept here would stay in memory for the whole upload and send.
+        $id=$this->api->uploadMedia($this->media?->read((string)($payload['_file']??''))??throw new MediaMissingException('Private media file not found.'),
+            (string)($payload['_mime']??''));
         $to=array_intersect_key($payload,['to'=>0,'recipient'=>0]);
         return MessageBuilder::$kind($to,$id,(string)$payload['biz_opaque_callback_data'],(string)($payload[$kind]['caption']??''));
     }

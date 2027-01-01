@@ -248,6 +248,18 @@ no ejercita WP-Cron real. El ensayo del instalador usa systemd simulado y no toc
 ha instalado el timer en producción, no se ha hecho una descarga real de Meta ni se ha observado
 un timeout real; el día 6 y las diez consultas son una simulación, no una garantía del proveedor.
 
+## 2g. Fotos y videos que se envían desde Chats
+
+Se adjunta una foto (JPEG o PNG, 5 MB) o un video (MP4, 16 MB). La imagen de WordPress trae PHP sin
+`php.ini`: 2M por archivo y 8M por envío. `infra/prod4gb/install-chat-upload-limits.sh` los sube a
+17M y 20M **solo en `wp-admin/`**, con un `wp-admin/.htaccess` en el volumen de datos (los releases
+lo conservan). Lo corre la dueña como root: primero `--check`, luego `--apply`; `--rollback` lo quita.
+No reinicia nada y no toca un `.htaccess` distinto del suyo. Estado: **aún no ejecutado en el host**.
+
+El worker sube el video con un plazo de 60 s y envía el mensaje con 15 s, dentro del bloqueo del envío
+(120 s) y del lease (150 s). Pide a WordPress más memoria antes de subirlo. Si el resultado de la
+subida o del envío es incierto, no se reenvía solo.
+
 ## 3. Incidentes frecuentes
 
 ### Meta no valida la URL del webhook

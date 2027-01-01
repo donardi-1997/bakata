@@ -175,8 +175,10 @@ final class CloudApi implements MediaSource
         foreach (['messaging_product' => 'whatsapp', 'type' => $mimeType] as $name => $value) {
             $body .= "--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n";
         }
-        $body .= "--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$filename\"\r\n"
-            . "Content-Type: $mimeType\r\n\r\n" . $bytes . "\r\n--$boundary--\r\n";
+        // One interpolation allocates the body once; the file is then released, so it is never held a third time.
+        // (A `.` between two halves would make a second copy of the file.)
+        $body = "{$body}--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$filename\"\r\nContent-Type: $mimeType\r\n\r\n{$bytes}\r\n--$boundary--\r\n";
+        unset($bytes);
         $headers = ['Authorization' => $this->headers()['Authorization'],
             'Content-Type' => 'multipart/form-data; boundary=' . $boundary];
         $data = $this->exchange('POST', rawurlencode($phoneId) . '/media', $headers, $body, 60);
