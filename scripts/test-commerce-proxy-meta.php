@@ -7,7 +7,7 @@ declare(strict_types=1);
 namespace Bakata\Core\Commerce {
     function curl_init(string $url) { ++$GLOBALS['inits']; $GLOBALS['last'] = $url; return new \stdClass(); }
     function curl_setopt_array($h, array $o): bool { $GLOBALS['opts'] = $o; return true; }
-    function curl_setopt($h, int $k, $v): bool { return true; }
+    function curl_setopt($h, int $k, $v): bool { $GLOBALS['opts'][$k] = $v; return true; }
     function curl_exec($h) {
         // $GLOBALS['offer']: bytes the server tries to send; $GLOBALS['broken']: the connection fails.
         $data = isset($GLOBALS['offer']) ? str_repeat('a', $GLOBALS['offer']) : '{"messages":[{"id":"wamid.x"}]}';
@@ -144,5 +144,34 @@ ck($code($file, $bearer) === 'commerce_proxy_transport', 'a broken media transfe
 unset($GLOBALS['offer'], $GLOBALS['broken']);
 $GLOBALS['settings'] = [];
 $denied('GET', $file, $bearer, 'WhatsApp not configured');
+// Outgoing media: one upload route of the configured number, with its own body limit and timeout.
+$upload = "$G/v24.0/11111/media";
+$multipart = ['Authorization' => 'Bearer synthetic', 'Content-Type' => 'multipart/form-data; boundary=bakata-0123abcd'];
+$denied('POST', $upload, $multipart, 'upload without ids');
+$GLOBALS['settings'] = ['phone_number_id' => '11111', 'waba_id' => '22222'];
+$bytes = "--bakata-0123abcd\r\n\x00\xff\x89PNG\r\n\x1a\n" . implode('', array_map('chr', range(0, 255))) . "\r\n--bakata-0123abcd--\r\n";
+$result = $run('POST', $upload, $multipart, $bytes);
+ck(is_array($result) && $result['response']['code'] === 200 && $GLOBALS['inits'] === 1 && $GLOBALS['last'] === $upload, 'upload route');
+$o = $GLOBALS['opts'];
+ck($o[CURLOPT_POSTFIELDS] === $bytes, 'multipart bytes preserved');
+ck($o[CURLOPT_HTTPHEADER] === ['Authorization: Bearer synthetic', 'Content-Type: multipart/form-data; boundary=bakata-0123abcd'], 'upload headers');
+ck($o[CURLOPT_TIMEOUT] === 60 && $o[CURLOPT_PROXY] === 'https://bakata-commerce-proxy:8443' && $o[CURLOPT_FOLLOWLOCATION] === false
+    && $o[CURLOPT_SSL_VERIFYPEER] === true, 'upload transport options');
+ck($o[CURLOPT_WRITEFUNCTION](null, str_repeat('a', 600000)) === 0, 'upload answer keeps the 512 KiB cap');
+$run('POST', $send, $headers, '{}');
+ck($GLOBALS['opts'][CURLOPT_TIMEOUT] === 20, 'messages keep the ordinary timeout');
+// 16 MiB file plus 64 KiB of multipart overhead, only on the upload route.
+$max = 16 * 1024 * 1024 + 65536;
+ck(is_array($run('POST', $upload, $multipart, str_repeat('a', $max))) && $GLOBALS['inits'] === 1, 'upload at the body limit');
+$over = $run('POST', $upload, $multipart, str_repeat('a', $max + 1));
+ck($over instanceof WP_Error && $over->code === 'commerce_proxy_denied' && $GLOBALS['inits'] === 0, 'upload over the body limit');
+ck(is_array($run('POST', $send, $headers, str_repeat('a', 65536))) && $GLOBALS['inits'] === 1, 'messages at 65536 bytes');
+$over = $run('POST', $send, $headers, str_repeat('a', 65537));
+ck($over instanceof WP_Error && $over->code === 'commerce_proxy_denied' && $GLOBALS['inits'] === 0, 'messages over 65536 bytes');
+foreach ([['POST', "$G/v24.0/99999/media"], ['POST', "$G/v24.0/22222/media"], ['POST', "$G/v23.0/11111/media"],
+    ['POST', "$upload?x=1"], ['POST', "$upload/"], ['POST', "$upload/123456"], ['GET', $upload], ['PUT', $upload], ['DELETE', $upload],
+    ['POST', "$G/v24.0/99887766"], ['POST', "$G/v24.0/22222/message_templates"]] as [$method, $url]) {
+    $denied($method, $url, $multipart);
+}
 echo json_encode(['status' => 'PASS']) . "\n";
 }

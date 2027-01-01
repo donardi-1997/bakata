@@ -69,6 +69,13 @@ final class MetaApiException extends \RuntimeException
         parent::__construct($message, $metaCode);
     }
 
+    /** An unreadable success, or a server error that is no rejection nor throttling: Meta may have taken the request. */
+    public function unproven(): bool
+    {
+        return ($this->httpStatus >= 200 && $this->httpStatus < 300)
+            || ($this->retryable && $this->httpStatus >= 500 && !in_array($this->metaCode, [4, 80007, 130429, 131056], true));
+    }
+
     /** Classify per Cloud API error codes: throttling and transient errors retry; policy/user errors do not. */
     public static function classify(int $http, int $code): bool
     {
@@ -119,7 +126,13 @@ final class CloudApi implements MediaSource
     private function call(string $method, string $path, ?array $json = null, int $timeout = 15): array
     {
         $body = $json === null ? null : json_encode($json, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        $response = $this->http->request($method, $this->base() . $path, $this->headers(), $body, $timeout);
+        return $this->exchange($method, $path, $this->headers(), $body, $timeout);
+    }
+
+    /** @param array<string,string> $headers @return array<string,mixed> */
+    private function exchange(string $method, string $path, array $headers, ?string $body, int $timeout): array
+    {
+        $response = $this->http->request($method, $this->base() . $path, $headers, $body, $timeout);
         $data = json_decode($response->body, true);
         if ($response->status < 200 || $response->status >= 300 || !is_array($data)) {
             $code = is_array($data) ? (int) ($data['error']['code'] ?? 0) : 0;
@@ -145,6 +158,42 @@ final class CloudApi implements MediaSource
         $contact = $data['contacts'][0] ?? [];
         return new SendResult($wamid, isset($contact['user_id']) ? (string) $contact['user_id'] : null,
             isset($contact['wa_id']) ? (string) $contact['wa_id'] : null);
+    }
+
+    /**
+     * Upload one outgoing file and return its media id. Nothing reaches the
+     * customer until a message naming that id is sent.
+     */
+    public function uploadMedia(string $bytes, string $mimeType): string
+    {
+        $filename = match ($mimeType) {
+            'image/jpeg' => 'photo.jpg',
+            'image/png' => 'photo.png',
+            'video/mp4' => 'video.mp4',
+            default => null,
+        };
+        $phoneId = (string) $this->config->get('phone_number_id');
+        if ($filename === null || $bytes === '' || strlen($bytes) > 16 * 1024 * 1024 || $phoneId === '') {
+            throw new \InvalidArgumentException('Invalid media file or phone number id.');
+        }
+        // A string body: the commerce proxy hands it to cURL unchanged.
+        $boundary = 'bakata-' . bin2hex(random_bytes(16));
+        $body = '';
+        foreach (['messaging_product' => 'whatsapp', 'type' => $mimeType] as $name => $value) {
+            $body .= "--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n";
+        }
+        // One interpolation allocates the body once; the file is then released, so it is never held a third time.
+        // (A `.` between two halves would make a second copy of the file.)
+        $body = "{$body}--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$filename\"\r\nContent-Type: $mimeType\r\n\r\n{$bytes}\r\n--$boundary--\r\n";
+        unset($bytes);
+        $headers = ['Authorization' => $this->headers()['Authorization'],
+            'Content-Type' => 'multipart/form-data; boundary=' . $boundary];
+        $data = $this->exchange('POST', rawurlencode($phoneId) . '/media', $headers, $body, 60);
+        $id = $data['id'] ?? null;
+        if (!is_string($id) || $id === '') {
+            throw new MetaApiException('Missing media id in response', 200, 0, false);
+        }
+        return $id;
     }
 
     public function markRead(string $wamid): void
@@ -365,6 +414,30 @@ final class MessageBuilder
         return ['messaging_product' => 'whatsapp', 'recipient_type' => 'individual'] + $to
             + ['type' => 'interactive', 'interactive' => ['type' => 'button', 'body' => ['text' => mb_substr($body, 0, 1024)],
                 'action' => ['buttons' => $rows]], 'biz_opaque_callback_data' => self::opaque($opaque)];
+    }
+
+    /** @param array<string,string> $to */
+    public static function image(array $to, string $mediaId, string $opaque, string $caption = ''): array
+    {
+        return self::media('image', $to, $mediaId, $opaque, $caption);
+    }
+
+    /** @param array<string,string> $to */
+    public static function video(array $to, string $mediaId, string $opaque, string $caption = ''): array
+    {
+        return self::media('video', $to, $mediaId, $opaque, $caption);
+    }
+
+    /** An uploaded file by its media id (service window only). @param array<string,string> $to */
+    private static function media(string $type, array $to, string $mediaId, string $opaque, string $caption): array
+    {
+        $caption = trim($caption);
+        if (preg_match('/\A\d{5,30}\z/', $mediaId) !== 1 || mb_strlen($caption) > 1024) {
+            throw new \InvalidArgumentException('Invalid media id or caption over 1024 characters.');
+        }
+        return ['messaging_product' => 'whatsapp', 'recipient_type' => 'individual'] + $to
+            + ['type' => $type, $type => ['id' => $mediaId] + ($caption === '' ? [] : ['caption' => $caption]),
+                'biz_opaque_callback_data' => self::opaque($opaque)];
     }
 
     private static function opaque(string $value): string

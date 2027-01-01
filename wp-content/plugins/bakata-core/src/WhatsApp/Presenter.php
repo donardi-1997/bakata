@@ -78,7 +78,7 @@ final class Presenter
         return match($code){
             'outside_service_window'=>'pasaron más de 24 h desde su último mensaje','suppressed'=>'el cliente pidió no recibir mensajes','no_consent'=>'el cliente no ha autorizado publicidad',
             'kill_switch'=>'el interruptor de emergencia está activo','budget'=>'se alcanzó el monto mensual que elegiste','frequency_cap'=>'ya recibió un mensaje publicitario hoy',
-            'contact_not_found'=>'el contacto ya no existe','operator_not_sent'=>'marcaste que no llegó','sender_failure'=>'hubo un error al enviarlo',default=>'',
+            'contact_not_found'=>'el contacto ya no existe','operator_not_sent'=>'marcaste que no llegó','sender_failure'=>'hubo un error al enviarlo','media_missing'=>'el archivo ya no está guardado',default=>'',
         };
     }
 

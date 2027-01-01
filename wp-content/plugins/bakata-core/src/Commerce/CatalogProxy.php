@@ -12,6 +12,9 @@ final class CatalogProxy
     private const PROXY = 'https://bakata-commerce-proxy:8443';
     private const PROXY_CREDENTIAL_PREFIX = 'wordpress:';
     private const MAX_REQUEST_BODY = 65536;
+    // Outgoing WhatsApp files: 16 MiB plus the multipart envelope, on the
+    // upload route only, with more time to send it.
+    private const MAX_UPLOAD_REQUEST_BODY = 16777216 + 65536;
     private const MAX_RESPONSE_BODY = 524288;
     // Only the Dropi catalog index read may return a multi-megabyte page.
     // A measured page at offset 6070 was 17803879 decompressed bytes; every
@@ -24,6 +27,7 @@ final class CatalogProxy
     private const MAX_MEDIA_RESPONSE_BODY = 16777216;
     private const TIMEOUT = 20;
     private const MEDIA_TIMEOUT = 30;
+    private const UPLOAD_TIMEOUT = 60;
     private const MAX_RESPONSE_HEADERS = 65536;
     private const MAX_HEADER_VALUE = 8192;
     private const MAX_CA_BYTES = 1048576;
@@ -131,9 +135,9 @@ final class CatalogProxy
 
     /**
      * WhatsApp Cloud API: only the calls the plugin makes, for the configured
-     * phone number and business account. Of media only the metadata read of a
-     * file received by that number; uploads, deletes and account changes stay
-     * denied.
+     * phone number and business account. Of media only the upload to that
+     * number and the metadata read of a file it received; deletes and account
+     * changes stay denied.
      *
      * This is the only route limit: the gateway authorizes the CONNECT host and
      * cannot see inside the TLS tunnel, as with Dropi and Mercado Pago. Code that
@@ -150,7 +154,8 @@ final class CatalogProxy
         $phone = (string) $config->get('phone_number_id');
         $waba = (string) $config->get('waba_id');
         if ($phone !== '') {
-            if ($method === 'POST' && $query === null && $path === $version . $phone . '/messages') {
+            if ($method === 'POST' && $query === null
+                && in_array($path, [$version . $phone . '/messages', $version . $phone . '/media'], true)) {
                 return true;
             }
             if ($method === 'GET' && $path === $version . $phone
@@ -248,7 +253,8 @@ final class CatalogProxy
             return $denied();
         }
         $body = $args['body'] ?? '';
-        if (!is_string($body) || strlen($body) > self::MAX_REQUEST_BODY
+        $maxRequestBody = self::isMediaUpload($url, $method) ? self::MAX_UPLOAD_REQUEST_BODY : self::MAX_REQUEST_BODY;
+        if (!is_string($body) || strlen($body) > $maxRequestBody
             || ($method === 'GET' && $body !== '')) {
             return $denied();
         }
@@ -424,6 +430,13 @@ final class CatalogProxy
         return in_array($skeleton, self::PROVIDER_HOSTS, true);
     }
 
+    /** Meaningful only after allowed(), which admits the configured number's route alone. */
+    private static function isMediaUpload(string $url, string $method): bool
+    {
+        return $method === 'POST' && parse_url($url, PHP_URL_HOST) === 'graph.facebook.com'
+            && str_ends_with((string) parse_url($url, PHP_URL_PATH), '/media');
+    }
+
     private static function responseBodyLimit(string $url, string $method): int
     {
         if (parse_url($url, PHP_URL_HOST) === self::MEDIA_HOST) {
@@ -548,7 +561,11 @@ final class CatalogProxy
                 CURLOPT_FOLLOWLOCATION => false,
                 CURLOPT_MAXREDIRS => 0,
                 CURLOPT_CONNECTTIMEOUT => 5,
-                CURLOPT_TIMEOUT => parse_url($url, PHP_URL_HOST) === self::MEDIA_HOST ? self::MEDIA_TIMEOUT : self::TIMEOUT,
+                CURLOPT_TIMEOUT => match (true) {
+                    parse_url($url, PHP_URL_HOST) === self::MEDIA_HOST => self::MEDIA_TIMEOUT,
+                    self::isMediaUpload($url, $method) => self::UPLOAD_TIMEOUT,
+                    default => self::TIMEOUT,
+                },
                 CURLOPT_CUSTOMREQUEST => $method,
                 CURLOPT_HTTPHEADER => $headers,
                 CURLOPT_USERAGENT => $userAgent,

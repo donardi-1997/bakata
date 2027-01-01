@@ -178,7 +178,7 @@ final class AdminViews
         return '<section class="bk-wa-chat bk-bcc-detail" id="wa-chat" tabindex="-1" aria-label="Chat con '.esc_attr($name).'" data-wa-chat data-mode="'.esc_attr($mode).'" data-window="'.($open&&$window['open']?'open':'closed').'" data-unread="'.(int)$conversation['unread'].'" data-last="'.(int)($ids===[]?0:max($ids)).'" data-thread-sig="'.md5($messages).'"'.($before!==null?' data-history':'').'>'
             .'<header class="bk-wa-chat__head"><a class="bk-wa-back" href="'.esc_url(self::url($filters)).'">'.self::icon('back').'<span>Chats</span></a>'.self::avatar((string)$contact['name'],$mode)
             .'<div class="bk-wa-chat__who"><h2>'.esc_html($name).'</h2><p>'.esc_html(((string)$contact['name']!==''?Presenter::identity($contact).' · ':'').$keeper).'</p></div><div class="bk-wa-actions">'.$actions.'<a class="button bk-wa-info" href="#wa-contact">'.self::icon('person').'<span>Datos del cliente</span></a></div></header>'
-            .Admin::notice(['reply_sent','reply_invalid','reply_not_in_human_mode','reply_closed','reply_outside_service_window','taken','released','paused','closed','tagged','tag_invalid','assigned','assign_invalid','released_drafts'])
+            .Admin::notice(['reply_sent','reply_invalid','reply_not_in_human_mode','reply_closed','reply_outside_service_window','reply_gone','reply_file_too_big','reply_image_too_large','reply_video_too_large','reply_unsupported_type','reply_damaged_file','reply_empty_file','reply_caption_too_long','reply_caption_invalid','reply_upload_partial','reply_upload_failed','reply_no_space','reply_storage_failed','taken','released','paused','closed','tagged','tag_invalid','assigned','assign_invalid','released_drafts'])
             .'<div class="bk-bcc-history" role="log" aria-label="Historial de mensajes" tabindex="0" data-wa-thread>'.$messages.($before!==null?'<p class="bk-wa-older" data-wa-recent><a class="button" href="'.esc_url(self::url(['conversation_id'=>$id]+$filters)).'">Volver a los mensajes recientes</a></p>':'').'</div><button type="button" class="bk-wa-jump button" data-wa-jump hidden>'.self::icon('back').'<span>Mensajes nuevos</span></button>'
             .'<div class="bk-wa-foot"><p class="bk-wa-window is-'.esc_attr($open?$window['tone']:'muted').'" data-wa-window>'.self::icon($window['open']&&$open?'clock':'alert').'<span>'.esc_html($open?$window['text']:'Este chat está cerrado. Si el cliente vuelve a escribir, se abre uno nuevo.').'</span></p>'
             .($open&&$window['open']&&$mode==='human'?self::replyForm($conversation,$id,$config->liveSendAllowed(),$filters,(int)($ids===[]?0:max($ids))):($open&&$mode!=='human'?'<p class="bk-wa-hint">'.esc_html($window['open']?'Toma el chat para responder.':'Toma el chat si quieres hacerte cargo.').'</p>':'')).'</div></section>'
@@ -197,7 +197,8 @@ final class AdminViews
             $in=$message['direction']==='in';$author=Presenter::author($message);$delivery=$in?null:Presenter::delivery($message['delivery'],$live);$draft=($message['delivery']['state']??'')==='draft';
             $kind=$in?'in':match((string)$message['author']){'agent'=>'ai','workflow','campaign'=>'auto',default=>'team'};
             $body=(string)$message['body']!==''?'<p class="bk-wa-message__body">'.esc_html((string)$message['body']).'</p>':'';
-            if($in&&in_array($message['type'],MediaLibrary::TYPES,true))$body=self::file($message).$body;
+            // The team sends photos and videos only; those are shown like the received ones.
+            if(in_array($message['type'],$in?MediaLibrary::TYPES:['image','video'],true))$body=self::file($message).$body;
             elseif($message['type']!=='text'&&$message['type']!=='template'&&$message['type']!=='button'&&$message['type']!=='interactive')$body='<p class="bk-wa-message__media">'.esc_html(Presenter::media((string)$message['type'])).'<span> · el panel todavía no muestra archivos</span></p>'.$body;
             $out.='<article class="bk-bcc-message bk-bcc-message--'.($in?'in':'out').' is-'.$kind.($draft?' is-draft':'').($previous===$kind.($draft?'d':'')?' is-next':'').'" data-id="'.(int)$message['id'].'">'
                 .'<p class="bk-wa-message__who'.($in?' screen-reader-text':'').'">'.($draft?self::icon('spark'):'').esc_html($draft?'Borrador de la IA · no enviado':$author).'</p>'.$body
@@ -209,7 +210,7 @@ final class AdminViews
         return $out;
     }
 
-    /** A file the customer sent: shown, played or downloaded from the local copy, or why it cannot be. */
+    /** A file of the chat, received or sent: shown, played or downloaded from the local copy, or why it cannot be. */
     private static function file(array $message): string
     {
         $type=(string)$message['type'];$label='<p class="bk-wa-message__media">'.esc_html(Presenter::media($type)).'</p>';
@@ -224,7 +225,7 @@ final class AdminViews
         $name=['image'=>'imagen','audio'=>'audio','video'=>'video','document'=>'documento','sticker'=>'sticker'][$type];
         $download='<a class="bk-wa-media__download" href="'.$url.'" download>Descargar '.$name.'</a>';
         return $label.'<div class="bk-wa-media">'.match($inline?$type:''){
-            'image'=>'<a href="'.$url.'" target="_blank" rel="noopener"><img src="'.$url.'" alt="Imagen enviada por el cliente" loading="lazy"/></a>',
+            'image'=>'<a href="'.$url.'" target="_blank" rel="noopener"><img src="'.$url.'" alt="Imagen enviada por '.($message['direction']==='in'?'el cliente':'el equipo').'" loading="lazy"/></a>',
             'audio'=>'<audio controls preload="none" src="'.$url.'"></audio>'.$download,
             'video'=>'<video controls playsinline preload="metadata" src="'.$url.'"></video>'.$download,
             default=>$download,
@@ -237,9 +238,17 @@ final class AdminViews
         if(($conversation['mode']??'')!=='human')return '';
         $quick='';
         foreach(FaqCatalog::fromWordPress()->entries() as $entry)$quick.='<li><button type="button" data-wa-insert="'.esc_attr($entry['answer']).'"><strong>'.esc_html($entry['keywords'][0]).'</strong><span>'.esc_html(mb_substr($entry['answer'],0,90)).'</span></button></li>';
-        return self::form('reply',['conversation_id'=>$id,'submission_id'=>bin2hex(random_bytes(16)),'last_seen'=>$lastSeen,'wa_filters'=>http_build_query($filters)],'bk-wa-composer bk-reply-form',' data-wa-composer')
+        // Action, chat and nonce also travel in the address: PHP drops the whole body of an upload over its limit.
+        $address=admin_url('admin-post.php?action=bakata_bcc_reply&conversation_id='.$id.'&_wpnonce='.(function_exists('wp_create_nonce')?wp_create_nonce('bcc_reply'):''));
+        $limit=Admin::serverLimit();
+        $form=self::form('reply',['conversation_id'=>$id,'submission_id'=>bin2hex(random_bytes(16)),'last_seen'=>$lastSeen,'wa_filters'=>http_build_query($filters)],'bk-wa-composer bk-reply-form',' enctype="multipart/form-data" data-wa-composer');
+        return preg_replace('/ action="[^"]*"/',' action="'.esc_url($address).'"',$form,1)
             .($live?'':'<p class="bk-wa-window is-warning">'.self::icon('alert').'<span>El envío real está apagado: lo que escribas queda en cola y el cliente no lo recibe. <a href="'.esc_url(self::url(['view'=>'estado'])).'">Ver el estado</a></span></p>')
-            .'<label class="screen-reader-text" for="wa-body">Tu respuesta</label><textarea id="wa-body" name="body" rows="2" maxlength="'.Operator::MAX_TEXT.'" required placeholder="Escribe tu respuesta"></textarea>'
+            .'<label class="screen-reader-text" for="wa-body">Tu respuesta</label><textarea id="wa-body" name="body" rows="2" maxlength="'.Operator::MAX_TEXT.'" placeholder="Escribe tu respuesta"></textarea>'
+            .'<div class="bk-wa-attach"><label for="wa-file">Foto o video (opcional)</label><input id="wa-file" type="file" name="attachment" accept="image/jpeg,image/png,video/mp4" aria-describedby="wa-file-help" data-max-image="'.Operator::MAX_IMAGE.'" data-max-video="'.Operator::MAX_VIDEO.'" data-max-server="'.$limit.'" data-max-caption="'.Operator::MAX_CAPTION.'"/>'
+            .'<small id="wa-file-help">JPG o PNG hasta 5 MB, o video MP4 hasta 16 MB (MOV y HEIC del iPhone no). Lo que escribas arriba va con el archivo, hasta 1.024 caracteres.</small>'
+            .($limit>0?'<small class="bk-wa-attach__limit">El servidor hoy solo acepta archivos de hasta '.esc_html(Admin::megabytes($limit)).'.</small>':'')
+            .'<small class="bk-wa-attach__picked" role="status" data-wa-picked hidden></small></div>'
             .'<div class="bk-wa-composer__bar">'.($quick!==''?'<details class="bk-wa-quick bk-wa-js" data-wa-quick><summary>'.self::icon('book').'<span>Respuestas frecuentes</span></summary><ul>'.$quick.'</ul></details>':'')
             .'<span class="bk-wa-counter" data-wa-counter hidden></span><span class="bk-wa-keys bk-wa-js">Ctrl + Enter para enviar</span>'.self::button('Enviar','button button-primary','send').'</div></form>';
     }
@@ -341,7 +350,7 @@ final class AdminViews
         if($rows===[])return $out.'<p class="bk-muted">No hay envíos sin confirmar.</p></section>';
         $out.='<p class="bk-muted">La conexión se cortó mientras salían y no sabemos si llegaron. Revísalo en WhatsApp antes de decidir.</p><ul class="bk-wa-pending">';
         foreach($rows as $row){
-            $chat=(int)$row['conversation_id'];$out.='<li><div><strong>'.esc_html($row['kind']==='template'?'Plantilla':'Mensaje de texto').' #'.(int)$row['id'].'</strong><p>'.esc_html(ucfirst($p->moment((int)$row['updated_at']))).($chat>0?' · <a href="'.esc_url(self::url(['conversation_id'=>$chat])).'">Abrir el chat</a>':'').'</p></div><div class="bk-wa-actions">';
+            $chat=(int)$row['conversation_id'];$out.='<li><div><strong>'.esc_html(['template'=>'Plantilla','image'=>'Foto','video'=>'Video'][$row['kind']]??'Mensaje de texto').' #'.(int)$row['id'].'</strong><p>'.esc_html(ucfirst($p->moment((int)$row['updated_at']))).($chat>0?' · <a href="'.esc_url(self::url(['conversation_id'=>$chat])).'">Abrir el chat</a>':'').'</p></div><div class="bk-wa-actions">';
             foreach(['confirmed_sent'=>['Sí llegó',''],'not_sent'=>['No llegó',''],'resend'=>['Enviar de nuevo',' data-wa-confirm="Si el mensaje sí había llegado, el cliente lo recibirá dos veces. ¿Enviar de nuevo?"']] as $resolution=>[$label,$extra])$out.=self::form('resolve',['outbox_id'=>(int)$row['id'],'resolution'=>$resolution],'',$extra).self::button($label).'</form>';
             $out.='</div></li>';
         }
@@ -379,7 +388,7 @@ final class AdminViews
             .$field('Días entre mensajes publicitarios al mismo cliente',$input('number','marketing_per_contact_days',$config->get('marketing_per_contact_days'),' min="1" max="90"'),'La Ley 2300 de 2023 permite uno por día como máximo.').'</fieldset>'
             .'<fieldset><legend>Permiso para enviar ofertas</legend><input type="hidden" name="ask_permission" value="0"/><label class="bk-wa-check"><input type="checkbox" name="ask_permission" value="1"'.($config->get('ask_permission')===true?' checked':'').'/> <span>Preguntar a los clientes si quieren recibir ofertas por WhatsApp</span></label><p class="bk-wa-note">'.esc_html(OptIn::status()).'</p></fieldset>'
             .'<fieldset><legend>Datos de Meta</legend>'.$field('Identificador del número (Phone number ID)',$input('text','phone_number_id',$config->get('phone_number_id'),' inputmode="numeric" pattern="[0-9]*"')).$field('Identificador de la cuenta (WABA ID)',$input('text','waba_id',$config->get('waba_id'),' inputmode="numeric" pattern="[0-9]*"')).'</fieldset>'
-            .'<fieldset><legend>Privacidad</legend>'.$field('Guardar los mensajes durante, en días',$input('number','retention_days',$config->get('retention_days'),' min="30" max="1825"'),'Después se borran solos. Los archivos que envían los clientes se borran a más tardar a los 180 días.').'</fieldset>'
+            .'<fieldset><legend>Privacidad</legend>'.$field('Guardar los mensajes durante, en días',$input('number','retention_days',$config->get('retention_days'),' min="30" max="1825"'),'Después se borran solos. Las fotos, videos y demás archivos de los chats se borran a más tardar a los 180 días.').'</fieldset>'
             .'<div class="bk-wa-savebar">'.self::button('Guardar ajustes','button button-primary').'<span class="bk-wa-note">El envío real, las campañas y la IA externa no se encienden desde aquí.</span></div></form>'
             .'<section class="bk-card" id="bk-bcc-privacy"><h2>Borrar los datos de un cliente</h2><p class="bk-muted">Lo más seguro es hacerlo desde su chat, donde ves de quién se trata. Si llega una solicitud formal, usa Herramientas → Borrar datos personales de WordPress.</p><details class="bk-wa-danger"><summary>Borrar por número de contacto</summary>'.self::erase(0,'').'</details></section></div>';
     }

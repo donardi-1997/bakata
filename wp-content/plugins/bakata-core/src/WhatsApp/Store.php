@@ -651,7 +651,7 @@ final class Store
                             ?int $orderId = null, ?int $conversationId = null, string $status = 'queued', int $notBefore = 0): array
     {
         if (preg_match('/\A[A-Za-z0-9._:-]{1,191}\z/', $intentKey) !== 1 || !in_array($purpose, ['utility', 'marketing', 'service', 'authentication'], true)
-            || !in_array($kind, ['text', 'template', 'buttons'], true)) {
+            || !in_array($kind, ['text', 'template', 'buttons', 'image', 'video'], true)) {
             throw new \InvalidArgumentException('Invalid outbound intent.');
         }
         // Meta only delivers business-initiated marketing/authentication messages as approved templates.

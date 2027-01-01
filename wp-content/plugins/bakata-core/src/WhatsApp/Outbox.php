@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 namespace Bakata\Core\WhatsApp;
+require_once __DIR__.'/Media.php';
 
 interface Sender { public function send(array $job,array $contact): SendResult; }
 
@@ -15,9 +16,15 @@ final class SimulatedSender implements Sender
     }
 }
 
+/** The private file of a queued photo or video is no longer there. Nothing was asked of Meta. */
+final class MediaMissingException extends \RuntimeException {}
+
+/** The service window closed while the file uploaded. The message was not sent. */
+final class ServiceWindowClosedException extends \RuntimeException {}
+
 final class CloudSender implements Sender
 {
-    public function __construct(private CloudApi $api,private Config $config) {}
+    public function __construct(private CloudApi $api,private Config $config,private ?MediaLibrary $media=null) {}
     public function send(array $job,array $contact): SendResult
     {
         if(!$this->config->liveSendAllowed()) throw new \LogicException('Live sending is disabled.');
@@ -27,7 +34,25 @@ final class CloudSender implements Sender
         if(!isset($payload['to'],$payload['recipient']) && (($contact['phone']??null)!==null || ($contact['bsuid']??null)!==null)) {
             $payload=MessageBuilder::recipient($contact['phone']??null,$contact['bsuid']??null)+$payload;
         }
+        $kind=(string)($job['kind']??'');
+        if($kind==='image'||$kind==='video'){
+            $payload=$this->uploaded($kind,$payload);
+            // An upload takes time: ask again right before the message leaves.
+            if(isset($job['window_open'])&&!$job['window_open']()) throw new ServiceWindowClosedException('Service window closed during upload.');
+        }
         return $this->api->send($payload);
+    }
+
+    /** Uploads the private file the intent names and builds the message around the id Meta gives it. */
+    private function uploaded(string $kind,array $payload): array
+    {
+        // A video is held twice while it uploads: give the worker the same room wp-admin has.
+        if(function_exists('wp_raise_memory_limit'))\wp_raise_memory_limit('admin');
+        // The file is handed straight over: a copy kept here would stay in memory for the whole upload and send.
+        $id=$this->api->uploadMedia($this->media?->read((string)($payload['_file']??''))??throw new MediaMissingException('Private media file not found.'),
+            (string)($payload['_mime']??''));
+        $to=array_intersect_key($payload,['to'=>0,'recipient'=>0]);
+        return MessageBuilder::$kind($to,$id,(string)$payload['biz_opaque_callback_data'],(string)($payload[$kind]['caption']??''));
     }
 }
 
@@ -102,9 +127,10 @@ final class Dispatcher
             $contact=$this->store->contactById((int)$job['contact_id']);
             if($contact===null) { $this->store->settle($job,['status'=>'blocked','error'=>'contact_not_found']); $result['blocked']++; continue; }
             $payload=Store::decode($job['payload']); $contact['phone']=$this->store->phoneOf($contact);
-            // Meta delivers free-form text/buttons only within 24h of the customer's last message.
-            $inService=(int)($contact['last_inbound_at']??0)>0&&$this->clock->now()-(int)$contact['last_inbound_at']<self::SERVICE_WINDOW_SECONDS;
-            if(in_array((string)$job['kind'],['text','buttons'],true)&&!$inService) { $this->store->settle($job,['status'=>'blocked','error'=>'outside_service_window']); $result['blocked']++; continue; }
+            // Meta delivers free-form text, buttons, photos and videos only within 24h of the customer's last message.
+            $windowOpen=fn():bool=>($last=(int)($this->store->contactById((int)$job['contact_id'])['last_inbound_at']??0))>0&&$this->clock->now()-$last<self::SERVICE_WINDOW_SECONDS; // read fresh: the customer may write during an upload
+            $inService=$windowOpen();
+            if(in_array((string)$job['kind'],['text','buttons','image','video'],true)&&!$inService) { $this->store->settle($job,['status'=>'blocked','error'=>'outside_service_window']); $result['blocked']++; continue; }
             [$allowed,$reason]=$this->policy->canSend($contact,(string)$job['purpose'],$inService,(int)$job['id']);
             if(!$allowed&&$reason==='outside_attention_window') { $this->defer($job,$reason,self::DEFER_ATTENTION_SECONDS); $result['deferred']++; continue; }
             if(!$allowed) { $this->store->settle($job,['status'=>'blocked','error'=>$reason]); $result['blocked']++; continue; }
@@ -131,17 +157,23 @@ final class Dispatcher
             // Hard boundary: never start a network call without owning the pass lease for the whole call.
             if($keepLease!==null&&!$keepLease()) { $this->releaseSlot($slot); $this->defer($job,'lease_lost',30); $result['deferred']++; $result['stopped']='lease_lost'; break; }
             try {
-                $sent=$this->sender->send(array_merge($job,['payload'=>$payload]),$contact);
+                $sent=$this->sender->send(array_merge($job,['payload'=>$payload,'window_open'=>$windowOpen]),$contact);
             } catch(TransportException $e) {
                 // The slot stays reserved: the message may have reached Meta.
                 $this->breaker->failure(); $this->store->settle($job,['status'=>'ambiguous','error'=>'transport outcome unknown','next_attempt_at'=>$this->clock->now()]); $result['ambiguous']++; continue;
             } catch(MetaApiException $e) {
+                if(in_array($job['kind'],['image','video'],true)&&$e->unproven()) {
+                    // Same as a lost answer: never resent on its own, and the slot stays reserved.
+                    $this->breaker->failure(); $this->store->settle($job,['status'=>'ambiguous','error'=>'transport outcome unknown','next_attempt_at'=>$this->clock->now()]); $result['ambiguous']++; continue;
+                }
                 $this->releaseSlot($slot);
                 if($e->retryable && (int)$job['attempts']<Store::MAX_ATTEMPTS) { $this->store->settle($job,['status'=>'retry','next_attempt_at'=>$this->clock->now()+Store::backoff((int)$job['attempts']),'error'=>'retryable_meta_error']); $result['retry']++; }
                 else { $this->store->settle($job,['status'=>'failed','error_code'=>$e->metaCode,'error'=>$e->getMessage()]); $result['failed']++; }
                 // Only infrastructure trouble (throttling, 5xx) trips the breaker; a bad message must not stop all sending.
                 if($e->retryable) $this->breaker->failure();
                 continue;
+            } catch(ServiceWindowClosedException) { $this->releaseSlot($slot); $this->store->settle($job,['status'=>'blocked','error'=>'outside_service_window']); $result['blocked']++; continue;
+            } catch(MediaMissingException) { $this->releaseSlot($slot); $this->store->settle($job,['status'=>'failed','error'=>'media_missing']); $result['failed']++; continue;
             } catch(\Throwable $e) { $this->releaseSlot($slot); $this->store->settle($job,['status'=>'failed','error'=>'sender_failure']); $result['failed']++; continue; }
             // Meta accepted the message: from here on nothing may refund its slot or record it as a failure.
             // If bookkeeping breaks, the row stays 'sending' and recovery marks it ambiguous (never resent).
