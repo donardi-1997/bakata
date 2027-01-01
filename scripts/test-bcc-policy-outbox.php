@@ -7,7 +7,7 @@ require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Policy.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Outbox.php';
 require_once __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Media.php';
 require_once __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Operator.php';
-use Bakata\Core\WhatsApp\{BudgetGuard,CircuitBreaker,Config,Dispatcher,FixedClock,Migrator,PdoDb,Policy,SimulatedSender,Store,CloudApi,CloudSender,FakeTransport,HttpResponse,TransportException,MediaLibrary,Operator};
+use Bakata\Core\WhatsApp\{BudgetGuard,CircuitBreaker,Config,Dispatcher,FixedClock,Migrator,PdoDb,Policy,SimulatedSender,Store,CloudApi,CloudSender,FakeTransport,HttpResponse,TransportException,MediaLibrary,Operator,HttpTransport};
 function po(bool $ok,string $s):void{if(!$ok)throw new RuntimeException('BCC policy/outbox: '.$s);}
 $db=PdoDb::memory();$clock=new FixedClock(strtotime('2026-12-01 15:00:00 UTC'));$cfg=new Config(['monthly_budget_minor'=>10000,'price_utility_minor'=>100,'price_marketing_minor'=>100],static fn($n)=>$n==='HASH_KEY'?'k':null);(new Migrator($db))->migrate();$st=new Store($db,$clock,$cfg);$policy=new Policy($st,$cfg,$clock);$c=$st->contact('CO.user1','573001112233','Ana');$con=$st->conversation((int)$c['id']);
 po($policy->withinAttentionWindow(new DateTimeImmutable('2026-12-01 10:00:00',new DateTimeZone('America/Bogota'))),'weekday window');po(!$policy->withinAttentionWindow(new DateTimeImmutable('2026-12-01 20:00:00',new DateTimeZone('America/Bogota'))),'night blocked');po(!$policy->withinAttentionWindow(new DateTimeImmutable('2026-12-06 10:00:00',new DateTimeZone('America/Bogota'))),'sunday blocked');
@@ -47,7 +47,8 @@ foreach(['image'=>'image/jpeg','video'=>'video/mp4'] as $kind=>$mime){
 }
 foreach(['upload'=>[],'send'=>[$uploaded]] as $step=>$before){
     // A lost answer, a gateway error or an unexplained server error: Meta may have taken it.
-    foreach(['timeout'=>new TransportException('timeout'),'502'=>new HttpResponse(502,'<html>'),'500'=>new HttpResponse(500,'{"error":{"code":131000,"message":"Something went wrong"}}')] as $lost=>$failure){
+    foreach(['timeout'=>new TransportException('timeout'),'502'=>new HttpResponse(502,'<html>'),'500'=>new HttpResponse(500,'{"error":{"code":131000,"message":"Something went wrong"}}'),
+        '200 empty'=>new HttpResponse(200,'{}'),'200 without id'=>new HttpResponse(200,'{"messaging_product":"whatsapp"}')] as $lost=>$failure){
     $m=$media('image');foreach($before as $answer)$m['http']->push($answer);$m['http']->push($failure);
     $r=$m['dispatcher']->run();po($r['ambiguous']===1&&$m['st']->outbox($m['id'])['status']==='ambiguous',"$step $lost is ambiguous");
     $calls=count($m['http']->requests);$m['clock']->advance(3600);$m['dispatcher']->run();
@@ -61,6 +62,22 @@ foreach(['upload'=>[],'send'=>[$uploaded]] as $step=>$before){
     $r=$m['dispatcher']->run();$out=$m['st']->outbox($m['id']);
     po($r['failed']===1&&$out['status']==='failed'&&(int)$out['error_code']===131053&&count($m['http']->requests)===count($before)+1,"rejected $step is final");
 }
+// The window closes while the file uploads: nothing is sent to the customer.
+foreach(['image','video'] as $kind){
+    $m=$media($kind,86398);
+    $slow=new class($m['clock']) implements HttpTransport{
+        public array $calls=[];
+        public function __construct(private FixedClock $clock){}
+        public function request(string $method,string $url,array $headers,?string $body,int $timeout):HttpResponse{
+            $this->calls[]=$call=basename($url);if($call==='media'){$this->clock->advance(3);return new HttpResponse(200,'{"id":"55555"}');}
+            return new HttpResponse(200,'{"messages":[{"id":"wamid.late"}]}');
+        }
+    };
+    $cfg=new Config(['live_send'=>true,'phone_number_id'=>'123456789'],static fn($n)=>match($n){'HASH_KEY'=>'k','ACCESS_TOKEN'=>'test-token',default=>null});
+    $r=(new Dispatcher($m['st'],new Policy($m['st'],$cfg,$m['clock']),$cfg,$m['clock'],new CloudSender(new CloudApi($cfg,$slow),$cfg,$m['library']),new CircuitBreaker($m['st'],$cfg,$m['clock']),new BudgetGuard($m['st'],$cfg)))->run();
+    $out=$m['st']->outbox($m['id']);
+    po($slow->calls===['media']&&$r['blocked']===1&&$r['sent']===0&&$out['status']==='blocked'&&$out['error']==='outside_service_window',"$kind window expired during upload");
+}
 $m=$media('image');unlink($root.'/'.$m['file']);$r=$m['dispatcher']->run();$out=$m['st']->outbox($m['id']);
 po($r['failed']===1&&$out['status']==='failed'&&$out['error']==='media_missing'&&$m['http']->requests===[]&&$m['st']->counter('breaker:failures')===0,'a missing local file fails cleanly without a request');
 
@@ -69,9 +86,11 @@ $m=$media('image');$m['db']->exec('DELETE FROM '.$m['db']->table('outbox'));$c=$
 $to=['messaging_product'=>'whatsapp','type'=>'text','text'=>['body'=>'hola']];
 $m['st']->enqueue('t:1',(int)$c['id'],'service','text',$to,'human');$m['http']->push($accepted);
 po($m['dispatcher']->run()['sent']===1&&count($m['http']->requests)===1&&json_decode((string)$m['http']->requests[0]['body'],true)['text']===['body'=>'hola'],'text goes straight to messages');
+$odd=$m['st']->enqueue('t:0',(int)$c['id'],'service','text',$to,'human');$m['http']->push(new HttpResponse(200,'{}'));
+po($m['dispatcher']->run()['failed']===1&&$m['st']->outbox((int)$odd['id'])['status']==='failed','a text answer without message id stays failed');
 $m['db']->update('contacts',['last_inbound_at'=>$m['clock']->now()-86400],['id'=>(int)$c['id']]);
 $m['st']->enqueue('t:2',(int)$c['id'],'service','text',$to,'human');$m['st']->enqueue('b:1',(int)$c['id'],'service','buttons',['messaging_product'=>'whatsapp','type'=>'interactive'],'agent');
 $m['st']->enqueue('p:1',(int)$c['id'],'utility','template',['messaging_product'=>'whatsapp','type'=>'template'],'test');$m['http']->push($accepted);
-$r=$m['dispatcher']->run();po($r['blocked']===2&&$r['sent']===1&&count($m['http']->requests)===2,'outside the window text and buttons stay blocked and a template leaves');
+$r=$m['dispatcher']->run();po($r['blocked']===2&&$r['sent']===1&&count($m['http']->requests)===3,'outside the window text and buttons stay blocked and a template leaves');
 
 echo "BCC policy and outbox checks passed.\n";

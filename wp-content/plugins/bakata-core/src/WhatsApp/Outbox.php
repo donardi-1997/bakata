@@ -19,6 +19,9 @@ final class SimulatedSender implements Sender
 /** The private file of a queued photo or video is no longer there. Nothing was asked of Meta. */
 final class MediaMissingException extends \RuntimeException {}
 
+/** The service window closed while the file uploaded. The message was not sent. */
+final class ServiceWindowClosedException extends \RuntimeException {}
+
 final class CloudSender implements Sender
 {
     public function __construct(private CloudApi $api,private Config $config,private ?MediaLibrary $media=null) {}
@@ -32,7 +35,11 @@ final class CloudSender implements Sender
             $payload=MessageBuilder::recipient($contact['phone']??null,$contact['bsuid']??null)+$payload;
         }
         $kind=(string)($job['kind']??'');
-        if($kind==='image'||$kind==='video')$payload=$this->uploaded($kind,$payload);
+        if($kind==='image'||$kind==='video'){
+            $payload=$this->uploaded($kind,$payload);
+            // An upload takes time: ask again right before the message leaves.
+            if(isset($job['window_open'])&&!$job['window_open']()) throw new ServiceWindowClosedException('Service window closed during upload.');
+        }
         return $this->api->send($payload);
     }
 
@@ -121,7 +128,8 @@ final class Dispatcher
             if($contact===null) { $this->store->settle($job,['status'=>'blocked','error'=>'contact_not_found']); $result['blocked']++; continue; }
             $payload=Store::decode($job['payload']); $contact['phone']=$this->store->phoneOf($contact);
             // Meta delivers free-form text, buttons, photos and videos only within 24h of the customer's last message.
-            $inService=(int)($contact['last_inbound_at']??0)>0&&$this->clock->now()-(int)$contact['last_inbound_at']<self::SERVICE_WINDOW_SECONDS;
+            $windowOpen=fn():bool=>(int)($contact['last_inbound_at']??0)>0&&$this->clock->now()-(int)$contact['last_inbound_at']<self::SERVICE_WINDOW_SECONDS;
+            $inService=$windowOpen();
             if(in_array((string)$job['kind'],['text','buttons','image','video'],true)&&!$inService) { $this->store->settle($job,['status'=>'blocked','error'=>'outside_service_window']); $result['blocked']++; continue; }
             [$allowed,$reason]=$this->policy->canSend($contact,(string)$job['purpose'],$inService,(int)$job['id']);
             if(!$allowed&&$reason==='outside_attention_window') { $this->defer($job,$reason,self::DEFER_ATTENTION_SECONDS); $result['deferred']++; continue; }
@@ -149,7 +157,7 @@ final class Dispatcher
             // Hard boundary: never start a network call without owning the pass lease for the whole call.
             if($keepLease!==null&&!$keepLease()) { $this->releaseSlot($slot); $this->defer($job,'lease_lost',30); $result['deferred']++; $result['stopped']='lease_lost'; break; }
             try {
-                $sent=$this->sender->send(array_merge($job,['payload'=>$payload]),$contact);
+                $sent=$this->sender->send(array_merge($job,['payload'=>$payload,'window_open'=>$windowOpen]),$contact);
             } catch(TransportException $e) {
                 // The slot stays reserved: the message may have reached Meta.
                 $this->breaker->failure(); $this->store->settle($job,['status'=>'ambiguous','error'=>'transport outcome unknown','next_attempt_at'=>$this->clock->now()]); $result['ambiguous']++; continue;
@@ -164,6 +172,7 @@ final class Dispatcher
                 // Only infrastructure trouble (throttling, 5xx) trips the breaker; a bad message must not stop all sending.
                 if($e->retryable) $this->breaker->failure();
                 continue;
+            } catch(ServiceWindowClosedException) { $this->releaseSlot($slot); $this->store->settle($job,['status'=>'blocked','error'=>'outside_service_window']); $result['blocked']++; continue;
             } catch(MediaMissingException) { $this->releaseSlot($slot); $this->store->settle($job,['status'=>'failed','error'=>'media_missing']); $result['failed']++; continue;
             } catch(\Throwable $e) { $this->releaseSlot($slot); $this->store->settle($job,['status'=>'failed','error'=>'sender_failure']); $result['failed']++; continue; }
             // Meta accepted the message: from here on nothing may refund its slot or record it as a failure.

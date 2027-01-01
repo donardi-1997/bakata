@@ -54,6 +54,7 @@ cat > /tmp/shim/rm <<'SH'
 #!/bin/bash
 # Fails once, so the script's own cleanup can still be seen working.
 if [[ ${PROBE_FAIL:-} == remove && $* == */bakata-limits-* && ! -e /tmp/rm-failed ]]; then touch /tmp/rm-failed; exit 1; fi
+[[ -n ${KEEP_DEST:-} && $* == */wp-admin/.htaccess ]] && exit 1
 exec /bin/rm "$@"
 SH
 chmod +x /tmp/shim/*
@@ -95,6 +96,13 @@ for step in create write chmod remove; do
   rm -f /tmp/rm-failed; out=$(PROBE_FAIL=$step run --apply) && fail "apply with a probe $step failure"; has "$out" "ALTO"; absent "probe-$step"
 done
 echo "ok a probe that cannot be created, written or removed undoes the change"
+# The installed file cannot be removed: after a failed check, and from the EXIT trap after an interruption.
+for stop in "LOGIN_CODE=500" "INTERRUPT=1"; do
+  out=$(env KEEP_DEST=1 $stop setsid -w bash $SCRIPT --apply 2>&1) && fail "apply that could not be undone succeeded ($stop)"
+  has "$out" "puede seguir puesto"; [[ $out != *"siguen como antes"* ]] || fail "claimed restored ($stop): $out"
+  [ -f $DEST ] && [ "$(probes)" = 0 ] || fail "unexpected files ($stop)"; /bin/rm $DEST
+done
+echo "ok a file that cannot be removed is never reported as restored"
 out=$(RUNNING=false run --apply) && fail "apply with stopped container"; absent stopped
 out=$(HOST=other run --apply) && fail "apply on another host"; has "$out" "wrong host"; absent host
 out=$(flock -x $LOCK bash $SCRIPT --apply 2>&1) && fail "apply while locked"; absent locked

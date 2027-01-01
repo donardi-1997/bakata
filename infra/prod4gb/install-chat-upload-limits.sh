@@ -70,7 +70,7 @@ PROBE=; TMP=; CREATED=0
 cleanup() {
   [ -z "$PROBE" ] || rm -f -- "$PROBE" || echo "ALTO: no se pudo quitar $PROBE. Avisa ya." >&2
   [ -z "$TMP" ] || rm -f -- "$TMP" || echo "could not remove $TMP" >&2
-  if [ "$CREATED" = 1 ]; then undo || true; echo "ALTO: no se aplico; los limites siguen como antes." >&2; fi
+  [ "$CREATED" != 1 ] || take_back
 }
 undo() {
   # Only the file this run wrote, and only while it is still that file.
@@ -80,7 +80,13 @@ undo() {
   fi
   CREATED=0
 }
-fail() { undo || true; echo "$1" >&2; echo "ALTO: no se aplico; los limites siguen como antes." >&2; exit 1; }
+# Undo and say only what is true: "as before" needs the removal to have worked.
+take_back() {
+  if undo; then echo "ALTO: no se aplico; los limites siguen como antes." >&2
+  else echo "ALTO: no se aplico, pero el cambio puede seguir puesto en $DEST. Avisa ya." >&2; fi
+  CREATED=0
+}
+fail() { echo "$1" >&2; take_back; exit 1; }
 on_signal() { undo || true; exit 130; }
 # Sets NOW to what PHP really uses for a request under wp-admin, asked from inside the container. Not called in a
 # subshell, so an interrupted run still removes the probe.
