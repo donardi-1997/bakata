@@ -147,11 +147,12 @@ function op_rejected(array $e,callable $fn,string $class,string $code,string $la
 $sof="\xFF\xC0\x00\x0B\x08\x00\x01\x00\x01\x01\x01\x11\x00";$sos="\xFF\xDA\x00\x08\x01\x01\x00\x00\x3F\x00";
 $jfif="\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00";$jpeg=$jfif.$sof.$sos."synthetic\xFF\xD9";
 $chunk=static fn(string $type,string $data=''):string=>pack('N',strlen($data)).$type.$data.pack('N',crc32($type.$data));
-$signature="\x89PNG\r\n\x1a\n";$ihdr=$chunk('IHDR',pack('NNC5',1,1,8,0,0,0,0));$idat=$chunk('IDAT',"\x78\x9c\x63\x60\x00\x00\x00\x02\x00\x01");$iend=$chunk('IEND');
+$signature="\x89PNG\r\n\x1a\n";$ihdr=$chunk('IHDR',pack('NNC5',1,1,8,0,0,0,0));$zlib="\x78\x9c\x63\x60\x00\x00\x00\x02\x00\x01";$idat=$chunk('IDAT',$zlib);$iend=$chunk('IEND');
 $png=$signature.$ihdr.$idat.$iend;
 $box=static fn(string $type,string $data=''):string=>pack('N',8+strlen($data)).$type.$data;
 $wide=static fn(string $type,string $data):string=>pack('N',1).$type.pack('J',16+strlen($data)).$data;
-$ftyp=$box('ftyp',"mp42\0\0\0\0");$trak=$box('trak',$box('tkhd',str_repeat("\0",84)).$box('mdia',$box('mdhd')));$moov=$box('moov',$box('mvhd',str_repeat("\0",100)).$trak);
+$hdlr=static fn(string $kind):string=>$box('hdlr',pack('NN',0,0).$kind);$track=static fn(string $kind):string=>$box('trak',$box('mdia',$hdlr($kind)));
+$ftyp=$box('ftyp',"mp42\0\0\0\0");$trak=$box('trak',$box('tkhd',str_repeat("\0",84)).$box('mdia',$box('mdhd').$hdlr('vide')));$moov=$box('moov',$box('mvhd',str_repeat("\0",100)).$trak);
 $mdat=$box('mdat','frames');$mp4=$ftyp.$moov.$mdat;$open=$ftyp.$moov."\0\0\0\0mdatframes"; // a last box of size 0 runs to the end
 $sized=static fn(string $head,int $size):string=>$head.str_repeat('a',$size-strlen($head));
 
@@ -223,12 +224,21 @@ foreach(['JPEG without end'=>substr($jpeg,0,-2),'JPEG cut in a header'=>substr($
     'MP4 cut box'=>substr($mp4,0,20),'MP4 short mdat'=>$ftyp.$moov.substr($mdat,0,-1),'MP4 without moov'=>$ftyp.$mdat,'MP4 without mdat'=>$ftyp.$moov,'MP4 stray bytes'=>$mp4.'xx',
     'MP4 empty moov'=>$ftyp.$box('moov').$mdat,'MP4 moov without trak'=>$ftyp.$box('moov',$box('mvhd')).$mdat,'MP4 trak without mdia'=>$ftyp.$box('moov',$box('trak',$box('tkhd'))).$mdat,
     'MP4 mdia outside trak'=>$ftyp.$box('moov',$box('trak').$box('mdia')).$mdat,'MP4 trak past moov'=>$ftyp.$box('moov',pack('N',999).'trak'.$box('mdia')).$mdat,
-    'MP4 empty mdat'=>$ftyp.$moov.$box('mdat')] as $label=>$bytes)op_rejected($e,fn()=>$send($bytes),InvalidArgumentException::class,'damaged_file',$label);
+    'MP4 empty mdat'=>$ftyp.$moov.$box('mdat'),
+    'MP4 audio only'=>$ftyp.$box('moov',$track('soun')).$mdat,'MP4 mdia without hdlr'=>$ftyp.$box('moov',$box('trak',$box('mdia'))).$mdat,
+    'MP4 short hdlr'=>$ftyp.$box('moov',$box('trak',$box('mdia',$box('hdlr',"\0\0\0\0vide")))).$mdat,
+    'MP4 hdlr outside mdia'=>$ftyp.$box('moov',$box('trak',$hdlr('vide').$box('mdia'))).$mdat,
+    'MP4 stray bytes in moov'=>$ftyp.$box('moov',$trak.'xx').$mdat,'MP4 stray bytes in trak'=>$ftyp.$box('moov',$box('trak',$box('mdia',$hdlr('vide')).'xx')).$mdat,
+    'MP4 stray bytes in mdia'=>$ftyp.$box('moov',$box('trak',$box('mdia',$hdlr('vide').'xx'))).$mdat,
+    'PNG flipped IDAT CRC'=>$signature.$ihdr.substr($idat,0,-1).($idat[-1]^"\x01").$iend,'PNG flipped IHDR CRC'=>$signature.substr($ihdr,0,-1).($ihdr[-1]^"\x01").$idat.$iend,
+    'PNG junk IDAT'=>$signature.$ihdr.$chunk('IDAT',str_repeat('j',10)).$iend,'PNG cut zlib stream'=>$signature.$ihdr.$chunk('IDAT',substr($zlib,0,-1)).$iend] as $label=>$bytes)op_rejected($e,fn()=>$send($bytes),InvalidArgumentException::class,'damaged_file',$label);
 // What phones, cameras and editors really write.
 $progressive=substr_replace($sof,"\xC2",1,1);
 foreach(['JPEG trailing bytes'=>$jpeg."motion photo",'progressive JPEG with two scans'=>$jfif.$progressive.$sos."a\xFF\x00".$sos."b\xFF\xD9",'JPEG fill bytes'=>$jfif."\xFF\xFF".$sof.$sos."x\xFF\xD9",
     'moov after mdat'=>$ftyp.$mdat.$moov,'free boxes and an empty mdat beside the full one'=>$ftyp.$box('free').$box('mdat').$mdat.$moov,
-    '64-bit boxes'=>$ftyp.$wide('mdat','frames').$wide('moov',$wide('trak',$wide('mdia','')))] as $label=>$bytes)
+    '64-bit boxes'=>$ftyp.$wide('mdat','frames').$wide('moov',$wide('trak',$wide('mdia',$hdlr('vide')))),
+    'audio track before the video track'=>$ftyp.$box('moov',$track('soun').$track('vide')).$mdat,
+    'PNG with IDAT split in two'=>$signature.$ihdr.$chunk('IDAT',substr($zlib,0,3)).$chunk('IDAT',substr($zlib,3)).$iend] as $label=>$bytes)
     op($send($bytes)['status']==='queued',$label);
 op_rejected($e,fn()=>$send($jpeg,str_repeat('ñ',1025)),InvalidArgumentException::class,'caption_too_long','long caption');
 op_rejected($e,fn()=>$send($jpeg,str_repeat('🐶',1025)),InvalidArgumentException::class,'caption_too_long','long supplementary-plane caption');

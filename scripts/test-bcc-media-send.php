@@ -95,7 +95,7 @@ foreach([[],$file('',UPLOAD_ERR_NO_FILE)] as $files){
 }
 $before=$state();ok($post('  ')===['reply_invalid',$chat]&&$state()===$before,'an empty text is still refused');
 
-$jpeg="\xFF\xD8\xFF\xC0\x00\x0B\x08\x00\x01\x00\x01\x01\x01\x11\x00\xFF\xDA\x00\x08\x01\x01\x00\x00\x3F\x00synthetic\xFF\xD9";$mp4="\0\0\0\x10ftypisom\0\0\0\0\0\0\0\x18moov\0\0\0\x10trak\0\0\0\x08mdia\0\0\0\0mdatframes";
+$jpeg="\xFF\xD8\xFF\xC0\x00\x0B\x08\x00\x01\x00\x01\x01\x01\x11\x00\xFF\xDA\x00\x08\x01\x01\x00\x00\x3F\x00synthetic\xFF\xD9";$mp4="\0\0\0\x10ftypisom\0\0\0\0\0\0\0\x2cmoov\0\0\0\x24trak\0\0\0\x1cmdia\0\0\0\x14hdlr\0\0\0\0\0\0\0\0vide\0\0\0\0mdatframes";
 $before=$state();ok($post(' Mira <b>esto</b> ',$file($jpeg))===['reply_sent',$chat],'a photo is queued');
 ok($state()===['outbox'=>$before['outbox']+1,'messages'=>$before['messages']+1,'media_files'=>$before['media_files']+1,'files'=>$before['files']+1]&&$last()['kind']==='image','one photo stored and queued');
 $photo=(int)$db->one('SELECT MAX(message_id) n FROM '.$db->table('media_files'))['n'];

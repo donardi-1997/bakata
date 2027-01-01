@@ -107,7 +107,7 @@ final class Operator
 
     /**
      * Whether the file has the structure of a photo or video and reaches its end, so a cut or hollow file is not sent.
-     * Reads headers only: nothing is decoded.
+     * Reads headers, plus PNG checksums and its compressed stream; no image is built.
      */
     private static function complete(string $bytes,string $mime): bool
     {
@@ -142,20 +142,27 @@ final class Operator
         return false;
     }
 
-    /** IHDR first with dimensions, at least one IDAT with data, then IEND. */
+    /** IHDR first with dimensions, IDAT data forming a zlib stream, then IEND; every chunk matches its CRC. */
     private static function completePng(string $bytes): bool
     {
         $size=strlen($bytes);$data=false;
         if($size<33||substr($bytes,8,8)!=="\0\0\0\x0DIHDR"||unpack('N',$bytes,16)[1]===0||unpack('N',$bytes,20)[1]===0)return false;
-        for($at=33;$at+12<=$size;$at+=12+$length){
+        $zlib=function_exists('inflate_init')?inflate_init(ZLIB_ENCODING_DEFLATE):null;
+        for($at=8;$at+12<=$size;$at+=12+$length){
             $length=unpack('N',$bytes,$at)[1];$type=substr($bytes,$at+4,4);
-            if($type==='IEND')return $length===0&&$data;
-            $data=$data||($type==='IDAT'&&$length>0);
+            if($length>$size-$at-12||crc32(substr($bytes,$at+4,4+$length))!==unpack('N',$bytes,$at+8+$length)[1])return false;
+            if($type==='IEND')return $length===0&&$data&&($zlib===null||inflate_get_status($zlib)===ZLIB_STREAM_END);
+            if($type!=='IDAT'||$length===0)continue;
+            $data=true;
+            // Inflated 1 KiB at a time and thrown away, so one step yields about 1 MB at most.
+            for($from=$at+8,$to=$from+$length;$zlib!==null&&$from<$to&&inflate_get_status($zlib)!==ZLIB_STREAM_END;$from+=1024){
+                if(@inflate_add($zlib,substr($bytes,$from,min(1024,$to-$from)))===false)return false;
+            }
         }
         return false;
     }
 
-    /** Boxes covering the whole file, among them a moov with a track that has media (mdia) and an mdat with data. */
+    /** Boxes covering the whole file, among them a moov with a video track (mdia/hdlr 'vide') and an mdat with data. */
     private static function completeMp4(string $bytes): bool
     {
         $moov=$mdat=false;
@@ -163,10 +170,16 @@ final class Operator
         foreach($boxes as $type=>[$from,$to]){
             if($type==='mdat')$mdat=$mdat||$to>$from;
             if($type!=='moov')continue;
-            foreach(self::boxes($bytes,$from,$to) as $child=>[$start,$end]){
+            foreach($children=self::boxes($bytes,$from,$to) as $child=>[$start,$end]){
                 if($child!=='trak')continue;
-                foreach(self::boxes($bytes,$start,$end) as $inner=>$range)$moov=$moov||$inner==='mdia';
+                foreach($inner=self::boxes($bytes,$start,$end) as $name=>[$first,$last]){
+                    if($name!=='mdia')continue;
+                    foreach($media=self::boxes($bytes,$first,$last) as $part=>[$a,$b])$moov=$moov||($part==='hdlr'&&$b-$a>=12&&substr($bytes,$a+8,4)==='vide');
+                    if(!$media->getReturn())return false;
+                }
+                if(!$inner->getReturn())return false;
             }
+            if(!$children->getReturn())return false;
         }
         return $boxes->getReturn()&&$moov&&$mdat;
     }
