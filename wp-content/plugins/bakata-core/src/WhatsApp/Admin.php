@@ -32,6 +32,7 @@ final class Admin
         'reply_image_too_large'=>['error','No se envió: la foto pesa más de 5 MB.'],
         'reply_video_too_large'=>['error','No se envió: el video pesa más de 16 MB.'],
         'reply_unsupported_type'=>['error','No se envió: ese archivo no sirve. Solo se aceptan fotos JPG o PNG y videos MP4; los MOV y las fotos HEIC del iPhone no.'],
+        'reply_damaged_file'=>['error','No se envió: el archivo está incompleto o dañado. Vuelve a guardarlo o elige otro.'],
         'reply_empty_file'=>['error','No se envió: el archivo está vacío. Elige otro.'],
         'reply_caption_too_long'=>['error','No se envió: el texto que acompaña el archivo supera los 1.024 caracteres.'],
         'reply_caption_invalid'=>['error','No se envió: el texto que acompaña el archivo tiene caracteres que no se pueden leer. Escríbelo de nuevo.'],

@@ -95,7 +95,7 @@ foreach([[],$file('',UPLOAD_ERR_NO_FILE)] as $files){
 }
 $before=$state();ok($post('  ')===['reply_invalid',$chat]&&$state()===$before,'an empty text is still refused');
 
-$jpeg="\xFF\xD8\xFF\xE0jpeg";$mp4="\0\0\0\x18ftypisom".str_repeat("\0",12);
+$jpeg="\xFF\xD8\xFF\xE0\x00\x06jpeg\xFF\xDA\x00\x02x\xFF\xD9";$mp4="\0\0\0\x18ftypisom".str_repeat("\0",12)."\0\0\0\x08moov\0\0\0\0mdat";
 $before=$state();ok($post(' Mira <b>esto</b> ',$file($jpeg))===['reply_sent',$chat],'a photo is queued');
 ok($state()===['outbox'=>$before['outbox']+1,'messages'=>$before['messages']+1,'media_files'=>$before['media_files']+1,'files'=>$before['files']+1]&&$last()['kind']==='image','one photo stored and queued');
 $photo=(int)$db->one('SELECT MAX(message_id) n FROM '.$db->table('media_files'))['n'];
@@ -112,10 +112,11 @@ $cases=[
     'reply_empty_file'=>[[$file('')],'vacío'],
     'reply_unsupported_type'=>[[$file("\0\0\0\x14ftypqt  moov"),$file("\0\0\0\x18ftypheic....")],'fotos JPG o PNG y videos MP4'],
     'reply_image_too_large'=>[[$file($big)],'más de 5 MB'],
+    'reply_damaged_file'=>[[$file(substr($jpeg,0,-2))],'incompleto o dañado'],
 ];
 foreach($cases as $code=>[$uploads,$say]){
     foreach($uploads as $i=>$upload){
-        if($upload['attachment']['tmp_name']===$tmp){$bytes=match($code){'reply_file_too_big'=>str_pad($mp4,16*1048576+1,'x'),'reply_image_too_large'=>$big,'reply_empty_file'=>'',
+        if($upload['attachment']['tmp_name']===$tmp){$bytes=match($code){'reply_file_too_big'=>str_pad($mp4,16*1048576+1,'x'),'reply_image_too_large'=>$big,'reply_empty_file'=>'','reply_damaged_file'=>substr($jpeg,0,-2),
             'reply_unsupported_type'=>$i===0?"\0\0\0\x14ftypqt  moov":"\0\0\0\x18ftypheic....",default=>$jpeg};file_put_contents($tmp,$bytes);$GLOBALS['uploaded']=$code==='reply_upload_failed'?[]:[$tmp];}
         $before=$state();ok($post('pie',$upload)===[$code,$chat]&&$state()===$before,"$code #$i queues nothing");
     }

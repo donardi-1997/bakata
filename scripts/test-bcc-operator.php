@@ -143,7 +143,7 @@ function op_rejected(array $e,callable $fn,string $class,string $code,string $la
     try{$fn();}catch(Throwable $x){op($x instanceof $class&&$x->getMessage()===$code,$label.': '.get_class($x).' '.$x->getMessage());op($state()===$before,$label.' left a trace');return;}
     op(false,$label.' did not throw');
 }
-$jpeg="\xFF\xD8\xFF\xE0\x00\x10JFIF\x00synthetic";$png="\x89PNG\r\n\x1a\nsynthetic";$mp4="\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom";
+$jpeg="\xFF\xD8\xFF\xE0\x00\x10JFIF\x00synthetic\xFF\xDA\x00\x02x\xFF\xD9";$png="\x89PNG\r\n\x1a\n\0\0\0\0IEND\xAE\x42\x60\x82";$mp4="\0\0\0\x10ftypmp42\0\0\0\0\0\0\0\x08moov\0\0\0\0mdat";
 $sized=static fn(string $head,int $size):string=>$head.str_repeat('a',$size-strlen($head));
 
 $e=op_media(op_env());$chat=op_conversation($e,'CO.media','human',600);$id=(int)$chat['id'];$token=bin2hex(random_bytes(16));
@@ -194,12 +194,17 @@ $send=static fn(string $bytes,string $caption='',?int $conversation=null)=>Opera
 op($send($sized($jpeg,5*1024*1024))['kind']==='image','a photo of exactly 5 MB');
 op($send($sized($mp4,16*1024*1024))['kind']==='video','a video of exactly 16 MB');
 op($send($png,str_repeat('ñ',1024))['kind']==='image','a caption of 1024 characters');
-foreach(['isom','iso2','mp41','avc1','M4V '] as $brand)op($send("\x00\x00\x00\x18ftyp".$brand."\x00\x00\x00\x00")['kind']==='video','MP4 brand '.$brand);
+foreach(['isom','iso2','mp41','avc1','M4V '] as $brand)op($send("\0\0\0\x10ftyp".$brand."\0\0\0\0\0\0\0\x08moov")['kind']==='video','MP4 brand '.$brand);
 foreach([
     ['','empty_file'],['GIF89a...','unsupported_type'],['%PDF-1.4','unsupported_type'],['plain text photo.jpg','unsupported_type'],
     ["\x00\x00\x00\x14ftypqt  ",'unsupported_type'],["\x00\x00\x00\x18ftypheic",'unsupported_type'],["\x00\x00\x00\x18ftypM4A ",'unsupported_type'],["\x00\x00\x00\x18ftyp3gp4",'unsupported_type'],
     [$sized($jpeg,5*1024*1024+1),'image_too_large'],[$sized($png,5*1024*1024+1),'image_too_large'],[$sized($mp4,16*1024*1024+1),'video_too_large'],
 ] as $n=>[$bytes,$code])op_rejected($e,fn()=>$send($bytes),InvalidArgumentException::class,$code,"rejected file $n $code");
+// Truncated files: a good signature is not enough.
+foreach(['JPEG without end'=>substr($jpeg,0,-2),'JPEG cut in a header'=>substr($jpeg,0,10),'JPEG thumbnail end only'=>"\xFF\xD8\xFF\xE1\x00\x04\xFF\xD9\xFF\xDA\x00\x02x",
+    'PNG without IEND'=>substr($png,0,-12),'PNG cut in IEND'=>substr($png,0,-1),'MP4 cut box'=>substr($mp4,0,20),'MP4 short mdat'=>substr($mp4,0,24)."\0\0\0\x20mdatx",
+    'MP4 without moov'=>substr($mp4,0,16)."\0\0\0\0mdat",'MP4 stray bytes'=>substr($mp4,0,24).'xx'] as $label=>$bytes)op_rejected($e,fn()=>$send($bytes),InvalidArgumentException::class,'damaged_file',$label);
+op($send($jpeg."motion photo")['kind']==='image'&&$send(substr($mp4,0,24)."\0\0\0\x01mdat\0\0\0\0\0\0\0\x11x")['kind']==='video','JPEG trailing bytes and a 64-bit MP4 box');
 op_rejected($e,fn()=>$send($jpeg,str_repeat('ñ',1025)),InvalidArgumentException::class,'caption_too_long','long caption');
 op_rejected($e,fn()=>$send($jpeg,"\xE1\xFF"),InvalidArgumentException::class,'invalid_text','malformed caption');
 op_rejected($e,fn()=>$send($jpeg,'',999),InvalidArgumentException::class,'conversation_not_found','unknown conversation');

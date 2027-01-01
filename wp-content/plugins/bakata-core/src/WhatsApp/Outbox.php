@@ -154,6 +154,10 @@ final class Dispatcher
                 // The slot stays reserved: the message may have reached Meta.
                 $this->breaker->failure(); $this->store->settle($job,['status'=>'ambiguous','error'=>'transport outcome unknown','next_attempt_at'=>$this->clock->now()]); $result['ambiguous']++; continue;
             } catch(MetaApiException $e) {
+                if(in_array($job['kind'],['image','video'],true)&&$e->unproven()) {
+                    // Same as a lost answer: never resent on its own, and the slot stays reserved.
+                    $this->breaker->failure(); $this->store->settle($job,['status'=>'ambiguous','error'=>'transport outcome unknown','next_attempt_at'=>$this->clock->now()]); $result['ambiguous']++; continue;
+                }
                 $this->releaseSlot($slot);
                 if($e->retryable && (int)$job['attempts']<Store::MAX_ATTEMPTS) { $this->store->settle($job,['status'=>'retry','next_attempt_at'=>$this->clock->now()+Store::backoff((int)$job['attempts']),'error'=>'retryable_meta_error']); $result['retry']++; }
                 else { $this->store->settle($job,['status'=>'failed','error_code'=>$e->metaCode,'error'=>$e->getMessage()]); $result['failed']++; }

@@ -69,6 +69,12 @@ final class MetaApiException extends \RuntimeException
         parent::__construct($message, $metaCode);
     }
 
+    /** A server error that is neither a rejection nor throttling: Meta may have taken the request. */
+    public function unproven(): bool
+    {
+        return $this->retryable && $this->httpStatus >= 500 && !in_array($this->metaCode, [4, 80007, 130429, 131056], true);
+    }
+
     /** Classify per Cloud API error codes: throttling and transient errors retry; policy/user errors do not. */
     public static function classify(int $http, int $code): bool
     {

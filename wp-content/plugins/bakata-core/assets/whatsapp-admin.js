@@ -59,17 +59,16 @@
     if (file) {
       const mb = (bytes) => (Math.floor(bytes / 104857.6) / 10).toLocaleString('es-CO') + ' MB';
       const limits = input.dataset;
-      const max = Number(file.type.startsWith('video/') ? limits.maxVideo : limits.maxImage);
+      const max = Number(limits.maxVideo); // the browser's type is only a hint: format and per-type limits are the server's
       const server = Number(limits.maxServer);
-      if (file.type && !input.accept.split(',').includes(file.type)) problem = 'Ese formato no se acepta: usa JPG, PNG o MP4.';
-      else if (server && file.size > server) problem = 'Supera lo que el servidor acepta hoy (' + mb(server) + ').';
+      if (server && file.size > server) problem = 'Supera lo que el servidor acepta hoy (' + mb(server) + ').';
       else if (file.size > max) problem = 'Supera el límite de ' + mb(max) + '.';
       line.textContent = file.name + ' · ' + mb(file.size) + (problem ? '. ' + problem : '');
     }
     line.hidden = !file;
     line.classList.toggle('is-over', problem !== '');
     input.setCustomValidity(problem);
-    area.setCustomValidity(file && area.value.trim().length > Number(input.dataset.maxCaption) ? 'El texto que acompaña un archivo no puede pasar de 1.024 caracteres.' : '');
+    area.setCustomValidity(file && [...area.value.trim()].length > Number(input.dataset.maxCaption) ? 'El texto que acompaña un archivo no puede pasar de 1.024 caracteres.' : '');
   }
 
   function write(text) {

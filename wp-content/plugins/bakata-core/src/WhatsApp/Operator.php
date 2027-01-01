@@ -54,7 +54,7 @@ final class Operator
      * Queues one photo or video from a human operator, under the same rules as `reply`. The type is read from the bytes.
      * The file is kept in the private store and the queued intent only names it.
      *
-     * @throws \InvalidArgumentException empty_file, unsupported_type, image_too_large, video_too_large, caption_too_long,
+     * @throws \InvalidArgumentException empty_file, unsupported_type, damaged_file, image_too_large, video_too_large, caption_too_long,
      *                                   invalid_text (caption), conversation_not_found or contact_not_found
      * @throws \DomainException          closed, not_in_human_mode, outside_service_window, no_space or storage_failed
      * @return array<string,mixed>       the outbox row (the existing one on a repeated submit)
@@ -73,6 +73,7 @@ final class Operator
         };
         $kind=$mime==='video/mp4'?'video':'image';
         if(strlen($bytes)>($kind==='video'?self::MAX_VIDEO:self::MAX_IMAGE))throw new \InvalidArgumentException($kind.'_too_large');
+        if(!self::complete($bytes,$mime))throw new \InvalidArgumentException('damaged_file');
         [$conversation,$contact]=self::answerable($store,$conversationId);
         $digest=hash('sha256',hash('sha256',$bytes)."\0".$caption);
         $key=$submissionId!==null&&preg_match('/\A[a-f0-9]{16,64}\z/',$submissionId)===1
@@ -102,6 +103,37 @@ final class Operator
         }
         if($row['created']!==true)$library->remove([$kept['file']]); // the same form arrived twice at once
         return $row;
+    }
+
+    /** Whether the file's own structure reaches its end, so a cut transfer is not sent. Reads headers only. */
+    private static function complete(string $bytes,string $mime): bool
+    {
+        $size=strlen($bytes);
+        if($mime==='image/jpeg'){
+            // Skip header segments (an EXIF thumbnail has its own end marker), then look for the end after the scan starts.
+            for($at=2;$at+4<=$size&&$bytes[$at]==="\xFF";){
+                $marker=ord($bytes[$at+1]);
+                if($marker===0xDA)return strpos($bytes,"\xFF\xD9",$at+2)!==false; // phones may append data after it
+                $at+=match(true){$marker===0xFF=>1,$marker===0x01||($marker>=0xD0&&$marker<=0xD7)=>2,default=>2+unpack('n',$bytes,$at+2)[1]};
+            }
+            return false;
+        }
+        if($mime==='image/png'){
+            for($at=8;$at+12<=$size;$at+=12+$length){
+                $length=unpack('N',$bytes,$at)[1];
+                if(substr($bytes,$at+4,4)==='IEND')return $length===0;
+            }
+            return false;
+        }
+        $moov=false;
+        for($at=0;$at+8<=$size;$at+=$length){
+            $length=unpack('N',$bytes,$at)[1];$header=8;
+            if($length===1&&$at+16<=$size){$length=unpack('J',$bytes,$at+8)[1];$header=16;}
+            elseif($length===0)$length=$size-$at; // the last box runs to the end of the file
+            if($length<$header||$length>$size-$at)return false;
+            $moov=$moov||substr($bytes,$at+4,4)==='moov';
+        }
+        return $moov&&$at===$size;
     }
 
     /** The open chat a person attends, with its customer, while free-form messages are still allowed. @return array{0:array,1:array} */

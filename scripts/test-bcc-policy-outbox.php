@@ -27,7 +27,7 @@ $media=static function(string $kind,int $inboundAgo=60) use($root):array{
     $library=new MediaLibrary($st,$root,static fn():float=>1e12);
     $c=$st->contact('CO.media','573001112233','Ana');$con=$st->conversation((int)$c['id']);$db->update('contacts',['last_inbound_at'=>$clock->now()-60],['id'=>(int)$c['id']]);
     $st->setMode((int)$con['id'],'human',null,'test');
-    $bytes=$kind==='video'?"\x00\x00\x00\x18ftypmp42synthetic":"\xFF\xD8\xFFsynthetic";
+    $bytes=$kind==='video'?"\0\0\0\x10ftypmp42\0\0\0\0\0\0\0\x08moov":"\xFF\xD8\xFF\xDA\x00\x02synthetic\xFF\xD9";
     $row=Operator::sendMedia($st,(int)$con['id'],$bytes,'Mira','wp:7',null,$library);
     $db->update('contacts',['last_inbound_at'=>$clock->now()-$inboundAgo],['id'=>(int)$c['id']]);
     $dispatcher=new Dispatcher($st,$policy,$cfg,$clock,new CloudSender(new CloudApi($cfg,$http),$cfg,$library),new CircuitBreaker($st,$cfg,$clock),new BudgetGuard($st,$cfg));
@@ -46,10 +46,13 @@ foreach(['image'=>'image/jpeg','video'=>'video/mp4'] as $kind=>$mime){
     po($r['blocked']===1&&$m['st']->outbox($m['id'])['error']==='outside_service_window'&&$m['http']->requests===[],"$kind outside the window at dispatch");
 }
 foreach(['upload'=>[],'send'=>[$uploaded]] as $step=>$before){
-    $m=$media('image');foreach($before as $answer)$m['http']->push($answer);$m['http']->push(new TransportException('timeout'));
-    $r=$m['dispatcher']->run();po($r['ambiguous']===1&&$m['st']->outbox($m['id'])['status']==='ambiguous',"$step timeout or proxy denial is ambiguous");
+    // A lost answer, a gateway error or an unexplained server error: Meta may have taken it.
+    foreach(['timeout'=>new TransportException('timeout'),'502'=>new HttpResponse(502,'<html>'),'500'=>new HttpResponse(500,'{"error":{"code":131000,"message":"Something went wrong"}}')] as $lost=>$failure){
+    $m=$media('image');foreach($before as $answer)$m['http']->push($answer);$m['http']->push($failure);
+    $r=$m['dispatcher']->run();po($r['ambiguous']===1&&$m['st']->outbox($m['id'])['status']==='ambiguous',"$step $lost is ambiguous");
     $calls=count($m['http']->requests);$m['clock']->advance(3600);$m['dispatcher']->run();
-    po($calls===count($before)+1&&count($m['http']->requests)===$calls,"no automatic resend after an ambiguous $step");
+    po($calls===count($before)+1&&count($m['http']->requests)===$calls,"no automatic resend after an ambiguous $step $lost");
+    }
     $m=$media('image');foreach($before as $answer)$m['http']->push($answer);$m['http']->push(new HttpResponse(429,'{"error":{"code":130429,"message":"Rate limit hit"}}'));
     $r=$m['dispatcher']->run();po($r['retry']===1&&$m['st']->outbox($m['id'])['status']==='retry',"throttled $step is retried");
     $m['clock']->advance(3600);$m['st']->resetCounter('breaker:failures');$m['http']->push($uploaded)->push($accepted);
