@@ -128,7 +128,7 @@ final class Dispatcher
             if($contact===null) { $this->store->settle($job,['status'=>'blocked','error'=>'contact_not_found']); $result['blocked']++; continue; }
             $payload=Store::decode($job['payload']); $contact['phone']=$this->store->phoneOf($contact);
             // Meta delivers free-form text, buttons, photos and videos only within 24h of the customer's last message.
-            $windowOpen=fn():bool=>(int)($contact['last_inbound_at']??0)>0&&$this->clock->now()-(int)$contact['last_inbound_at']<self::SERVICE_WINDOW_SECONDS;
+            $windowOpen=fn():bool=>($last=(int)($this->store->contactById((int)$job['contact_id'])['last_inbound_at']??0))>0&&$this->clock->now()-$last<self::SERVICE_WINDOW_SECONDS; // read fresh: the customer may write during an upload
             $inService=$windowOpen();
             if(in_array((string)$job['kind'],['text','buttons','image','video'],true)&&!$inService) { $this->store->settle($job,['status'=>'blocked','error'=>'outside_service_window']); $result['blocked']++; continue; }
             [$allowed,$reason]=$this->policy->canSend($contact,(string)$job['purpose'],$inService,(int)$job['id']);

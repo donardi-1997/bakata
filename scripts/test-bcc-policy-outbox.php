@@ -78,6 +78,21 @@ foreach(['image','video'] as $kind){
     $out=$m['st']->outbox($m['id']);
     po($slow->calls===['media']&&$r['blocked']===1&&$r['sent']===0&&$out['status']==='blocked'&&$out['error']==='outside_service_window',"$kind window expired during upload");
 }
+// A message that arrives during the upload reopens the window: the reply still goes out.
+$m=$media('image',86398);
+$renew=new class($m['clock'],$m['db']) implements HttpTransport{
+    public array $calls=[];
+    public function __construct(private FixedClock $clock,private object $db){}
+    public function request(string $method,string $url,array $headers,?string $body,int $timeout):HttpResponse{
+        $this->calls[]=$call=basename($url);
+        if($call!=='media')return new HttpResponse(200,'{"messages":[{"id":"wamid.renewed"}]}');
+        $this->clock->advance(3);$this->db->exec('UPDATE '.$this->db->table('contacts').' SET last_inbound_at='.$this->clock->now());
+        return new HttpResponse(200,'{"id":"55555"}');
+    }
+};
+$cfg=new Config(['live_send'=>true,'phone_number_id'=>'123456789'],static fn($n)=>match($n){'HASH_KEY'=>'k','ACCESS_TOKEN'=>'test-token',default=>null});
+$r=(new Dispatcher($m['st'],new Policy($m['st'],$cfg,$m['clock']),$cfg,$m['clock'],new CloudSender(new CloudApi($cfg,$renew),$cfg,$m['library']),new CircuitBreaker($m['st'],$cfg,$m['clock']),new BudgetGuard($m['st'],$cfg)))->run();
+po($renew->calls===['media','messages']&&$r['sent']===1&&$m['st']->outbox($m['id'])['status']==='sent','a new inbound during the upload keeps the window open');
 $m=$media('image');unlink($root.'/'.$m['file']);$r=$m['dispatcher']->run();$out=$m['st']->outbox($m['id']);
 po($r['failed']===1&&$out['status']==='failed'&&$out['error']==='media_missing'&&$m['http']->requests===[]&&$m['st']->counter('breaker:failures')===0,'a missing local file fails cleanly without a request');
 
