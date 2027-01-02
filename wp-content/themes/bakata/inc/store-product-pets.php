@@ -1,5 +1,5 @@
 <?php
-/** Landing for the existing heated seat pad, presented for supervised pet use. */
+/** Pet landings for the heated seat pad and the electric heating blanket, both for supervised use. */
 
 defined('ABSPATH') || exit;
 
@@ -8,8 +8,15 @@ add_action('wp', static function (): void {
         return;
     }
     $post = get_queried_object();
-    if (!$post instanceof WP_Post || $post->post_name !== 'cojin-para-asiento-con-calefaccion'
-        || $post->post_password !== '' || $post->post_status !== 'publish') {
+    if (!$post instanceof WP_Post || $post->post_password !== '' || $post->post_status !== 'publish') {
+        return;
+    }
+    // Function prefix of each landing's intro, gallery, facts and details.
+    $landing = [
+        'cojin-para-asiento-con-calefaccion' => 'bakata_pet_pad',
+        'manta-termica-electrica-para-mascotas' => 'bakata_pet_blanket',
+    ][$post->post_name] ?? null;
+    if ($landing === null) {
         return;
     }
 
@@ -18,10 +25,10 @@ add_action('wp', static function (): void {
     remove_action('woocommerce_single_product_summary', 'woocommerce_template_single_excerpt', 20);
     remove_action('woocommerce_single_product_summary', 'woocommerce_template_single_meta', 40);
     remove_action('woocommerce_after_single_product_summary', 'woocommerce_output_product_data_tabs', 10);
-    add_action('woocommerce_before_single_product_summary', 'bakata_pet_pad_intro', 15);
-    add_action('woocommerce_before_single_product_summary', 'bakata_pet_pad_gallery', 20);
-    add_action('woocommerce_single_product_summary', 'bakata_pet_pad_facts', 7);
-    add_action('woocommerce_after_single_product_summary', 'bakata_pet_pad_details', 10);
+    add_action('woocommerce_before_single_product_summary', $landing . '_intro', 15);
+    add_action('woocommerce_before_single_product_summary', $landing . '_gallery', 20);
+    add_action('woocommerce_single_product_summary', $landing . '_facts', 7);
+    add_action('woocommerce_after_single_product_summary', $landing . '_details', 10);
     add_action('wp_enqueue_scripts', static function (): void {
         $file = 'assets/css/product-pets.css';
         wp_enqueue_style('bakata-product-pets', get_theme_file_uri($file), ['bakata-product'], (string) filemtime(get_theme_file_path($file)));
@@ -53,6 +60,16 @@ function bakata_pet_pad_gallery(): void
         'dog' => [$dog, 'El perro', 'Perro despierto sobre el cojín negro', 'Imagen de presentación con un perro.'],
         'control' => [$cat, 'El control', 'Detalle del acolchado y el botón de encendido', 'Acercamiento al botón de encendido del cojín.'],
     ];
+    bakata_pet_gallery($views, 'Fotos del cojín', 'Fotos del cojín no disponibles.');
+}
+
+/**
+ * Photo picker that works without JavaScript. Missing pictures are left out.
+ *
+ * @param array<string, array{int, string, string, string}> $views key => [attachment ID, label, alt, caption]
+ */
+function bakata_pet_gallery(array $views, string $name, string $missing): void
+{
     $images = [];
     foreach ($views as $key => [$id, $label, $alt, $caption]) {
         $photo = $id ? wp_get_attachment_image($id, 'woocommerce_single', false, ['alt' => $alt]) : '';
@@ -61,12 +78,12 @@ function bakata_pet_pad_gallery(): void
         }
     }
     if ($images === []) {
-        echo '<p class="bk-pet-gallery">Fotos del cojín no disponibles.</p>';
+        echo '<p class="bk-pet-gallery">' . esc_html($missing) . '</p>';
         return;
     }
     $first = array_key_first($images);
     ?>
-    <fieldset class="bk-pet-gallery" aria-label="Fotos del cojín">
+    <fieldset class="bk-pet-gallery" aria-label="<?php echo esc_attr($name); ?>">
         <?php foreach ($images as $key => [$id, $label, $caption, $photo]) : ?>
             <input type="radio" class="bk-pet-choice bk-pet-choice--<?php echo esc_attr($key); ?>"
                 id="bk-pet-<?php echo esc_attr($key); ?>" name="bk-pet-photo" aria-label="<?php echo esc_attr($label); ?>" <?php checked($key, $first); ?>>
@@ -74,7 +91,7 @@ function bakata_pet_pad_gallery(): void
         <?php foreach ($images as $key => [$id, $label, $caption, $photo]) : ?>
             <figure class="bk-pet-photo bk-pet-photo--<?php echo esc_attr($key); ?>">
                 <div class="bk-pet-crop"><?php echo $photo; // Escaped markup from WordPress. ?></div>
-                <figcaption><?php echo esc_html($caption); ?></figcaption>
+                <?php if ($caption !== '') : ?><figcaption><?php echo esc_html($caption); ?></figcaption><?php endif; ?>
             </figure>
         <?php endforeach; ?>
         <?php foreach ($images as $key => [$id, $label]) : ?>
@@ -143,6 +160,94 @@ function bakata_pet_pad_details(): void
                 <h2>Preguntas frecuentes</h2>
                 <details><summary>¿Sirve para gatos y perros?</summary><p>Sí, con supervisión y siguiendo las instrucciones del fabricante. Compara las medidas con el espacio que ocupa tu mascota.</p></details>
                 <details><summary>¿Puedo dejarlo encendido toda la noche?</summary><p>No lo dejes encendido sin supervisión. Apágalo y desconéctalo al terminar de usarlo.</p></details>
+            </div>
+        </section>
+    </div>
+    <?php
+}
+
+function bakata_pet_blanket_intro(): void
+{
+    ?>
+    <div class="bk-pet-intro">
+        <p class="bk-story__kicker">Manta térmica eléctrica para mascotas</p>
+        <h1 class="product_title entry-title">Un rincón calientico para tu gato o tu perro</h1>
+        <p class="bk-story__lead">Manta acolchada y flexible, con control externo y pantalla digital. La extiendes, la conectas y la ajustas desde el mando.</p>
+    </div>
+    <?php
+}
+
+function bakata_pet_blanket_gallery(): void
+{
+    global $product;
+    if (!$product instanceof WC_Product) {
+        return;
+    }
+    // Approved shots in display order. Exact names: a "-1" sibling is a different picture.
+    $shots = [
+        'm1' => ['10_43_05-1', 'La manta', 'Manta térmica gris con su control y cable', ''],
+        'm2' => ['10_43_06-2', 'Con un gato', 'Gato sobre la manta térmica gris en una sala', 'Imagen de presentación'],
+        'm3' => ['10_43_07-4', 'El control', 'Control con pantalla y botones junto a la manta', ''],
+        'm4' => ['10_43_06-3', 'Con un perro', 'Perro sobre la manta térmica gris', 'Imagen de presentación'],
+        'm5' => ['10_48_57', 'Extendida', 'Gato sobre la manta térmica extendida', 'Imagen de presentación'],
+        'm6' => ['10_43_08-5', 'Enrollada', 'Manta térmica enrollada junto a su control en un estante', ''],
+    ];
+    $views = [];
+    foreach ($shots as $key => [$shot, $label, $alt, $caption]) {
+        $views[$key] = [bakata_story_find_image($product, 'Imagen-de-ChatGPT-2-ene-2027-' . $shot, true), $label, $alt, $caption];
+    }
+    bakata_pet_gallery($views, 'Fotos de la manta', 'Fotos de la manta no disponibles.');
+}
+
+function bakata_pet_blanket_facts(): void
+{
+    ?>
+    <div class="bk-pet-facts">
+        <dl>
+            <div><dt>Color</dt><dd>Gris</dd></div>
+            <div><dt>Alimentación</dt><dd>Conexión eléctrica con cable</dd></div>
+            <div><dt>Control</dt><dd>Con pantalla y botones</dd></div>
+            <div><dt>Formato</dt><dd>Enrollable</dd></div>
+        </dl>
+        <p class="bk-pet-care">Úsala solo mientras estés presente y sigue las instrucciones del fabricante.</p>
+    </div>
+    <?php
+}
+
+function bakata_pet_blanket_details(): void
+{
+    ?>
+    <div class="bk-story bk-pet-details">
+        <section class="bk-pet-band" aria-labelledby="bk-pet-use">
+            <h2 id="bk-pet-use">Cómo usarla</h2>
+            <ol class="bk-pet-steps">
+                <li>Extiéndela sobre una superficie plana y seca.</li>
+                <li>Conecta el control a la manta y después a la corriente.</li>
+                <li>Enciéndela en el nivel más bajo y comprueba el calor con tu mano.</li>
+                <li>Deja que tu mascota se acerque y se baje cuando quiera.</li>
+                <li>Apágala y desconéctala antes de enrollarla.</li>
+            </ol>
+        </section>
+        <section class="bk-pet-band" id="cuidado" aria-labelledby="bk-pet-safety">
+            <h2 id="bk-pet-safety">Cuida a tu mascota</h2>
+            <ul>
+                <li>Deja el cable y el control fuera de su alcance.</li>
+                <li>No la uses si muerde cables, con cachorros muy pequeños ni con mascotas que no puedan moverse.</li>
+                <li>Desconéctala si se moja, si el cable está dañado o si calienta demasiado.</li>
+            </ul>
+        </section>
+        <section class="bk-story__split bk-pet-band" aria-labelledby="bk-pet-box">
+            <div class="bk-story__text">
+                <h2 id="bk-pet-box">Qué viene en la caja</h2>
+                <ul class="bk-pet-box"><li>Manta térmica y control con cable</li></ul>
+                <h2>Envío</h2>
+                <p class="bk-pet-shipping">Incluido, de 3 a 5 días hábiles.</p>
+            </div>
+            <div class="bk-pet-faq">
+                <h2>Preguntas frecuentes</h2>
+                <details><summary>¿Se enchufa?</summary><p>Sí, a una conexión eléctrica compatible.</p></details>
+                <details><summary>¿Puedo dejarla encendida sin mirar?</summary><p>No. Úsala solo mientras estés presente.</p></details>
+                <details><summary>¿Tiene garantía?</summary><p>Sí, 30 días.</p></details>
             </div>
         </section>
     </div>

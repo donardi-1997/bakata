@@ -131,8 +131,11 @@ function bakata_story_text(mixed $value): string
     return trim(implode(' ', array_filter($parts, static fn(string $part): bool => $part !== '')));
 }
 
-/** Attachment ID of the product's own picture whose file stem is $stem, or 0. */
-function bakata_story_find_image(WC_Product $product, string $stem): int
+/**
+ * Attachment ID of the product's own picture whose file stem is $stem, or 0.
+ * WordPress "-N" duplicate suffixes match unless $exact.
+ */
+function bakata_story_find_image(WC_Product $product, string $stem, bool $exact = false): int
 {
     $ids = array_merge(
         [(int) $product->get_image_id()],
@@ -146,7 +149,7 @@ function bakata_story_find_image(WC_Product $product, string $stem): int
             'fields' => 'ids',
         ]))
     );
-    $pattern = '/^' . preg_quote($stem, '/') . '(-scaled)?(-\d+)?$/i';
+    $pattern = '/^' . preg_quote($stem, '/') . '(-scaled)?' . ($exact ? '' : '(-\d+)?') . '$/i';
     foreach (array_unique(array_filter($ids)) as $id) {
         $file = get_attached_file($id);
         if ($file && wp_attachment_is_image($id) && preg_match($pattern, pathinfo($file, PATHINFO_FILENAME))) {
