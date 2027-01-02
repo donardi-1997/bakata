@@ -12,7 +12,8 @@ final class MediaStorageException extends \RuntimeException {}
  *
  * The folder lives in wp-content (the only path that survives releases), outside uploads/: it refuses web requests
  * and the names are random. A file leaves it only through the authenticated endpoint of the panel.
- * The state of each file is one row of `media_files`: pending, stored, too_large, no_space or unavailable.
+ * The state of each file is one row of `media_files`: pending, stored, too_large, no_space, unavailable, or revoked
+ * (deleted in the app: treated as gone, waiting for purgeRevoked).
  */
 final class MediaLibrary
 {
@@ -90,6 +91,7 @@ final class MediaLibrary
         try {
             $start = $this->store->clock->now();
             $this->expire();
+            $this->purgeRevoked();
             if ($source !== null) {
                 for ($i = 0; $i < $limit; $i++) {
                     if ($i > 0 && $this->store->clock->now() > $start + self::BUDGET_SECONDS - self::MEDIA_SECONDS) { break; }
@@ -119,36 +121,38 @@ final class MediaLibrary
         if ($this->root === null) { return null; }
         $db = $this->store->db;
         $now = $this->store->clock->now();
-        $row = $db->one('SELECT f.id,f.file,f.mime,f.attempts,f.created_at,m.media FROM ' . $this->t('media_files') . ' f JOIN ' . $this->t('messages') . ' m ON m.id=f.message_id'
+        $row = $db->one('SELECT f.id,f.file,f.mime,f.status,f.attempts,f.created_at,m.media FROM ' . $this->t('media_files') . ' f JOIN ' . $this->t('messages') . ' m ON m.id=f.message_id'
             . ' WHERE f.status IN (?,?) AND f.attempts<? AND f.next_attempt_at<=? AND f.created_at>=? ORDER BY f.next_attempt_at,f.id LIMIT 1',
             ['pending', 'no_space', self::MAX_ATTEMPTS, $now - ($waiting > 0 ? $waiting + 1 : 0), $now - self::DEADLINE]);
         if ($row === null) { return null; }
         $id = (int) $row['id'];
+        // Every later write is fenced by this: a file deleted meanwhile stays deleted.
+        $was = (string) $row['status'];
         $attempt = (int) $row['attempts'] + 1;
         // Counted before the network call: a process that dies here does not try the same file for ever.
         $db->update('media_files', ['attempts' => $attempt, 'next_attempt_at' => $this->nextAttempt($now, $attempt, (int) $row['created_at']), 'updated_at' => $now], ['id' => $id]);
         try {
             $facts = $source->media((string) (Store::decode((string) $row['media'])['id'] ?? ''));
             $declared = (int) ($facts['file_size'] ?? 0);
-            if ($declared > self::MAX_FILE) { return $this->settle($id, 'too_large'); }
+            if ($declared > self::MAX_FILE) { return $this->settle($id, $was, 'too_large'); }
             $this->prepare();
-            if (!$this->room(max(0, $declared))) { return $this->settle($id, 'no_space'); }
+            if (!$this->room(max(0, $declared))) { return $this->settle($id, $was, 'no_space'); }
             $bytes = $source->download($facts);
             $size = strlen($bytes);
-            if ($size > self::MAX_FILE) { return $this->settle($id, 'too_large'); }
-            if (!$this->room($size)) { return $this->settle($id, 'no_space'); }
+            if ($size > self::MAX_FILE) { return $this->settle($id, $was, 'too_large'); }
+            if (!$this->room($size)) { return $this->settle($id, $was, 'no_space'); }
             $sha = $this->write((string) $row['file'], $bytes, strtolower((string) ($facts['sha256'] ?? '')));
             $mime = (string) ($facts['mime_type'] ?? '');
             $kept = $db->update('media_files', ['status' => 'stored', 'size' => $size, 'sha256' => $sha,
-                'mime' => mb_substr($mime !== '' ? $mime : (string) $row['mime'], 0, 100), 'updated_at' => $now], ['id' => $id]);
-            // The chat was erased while the file was travelling.
+                'mime' => mb_substr($mime !== '' ? $mime : (string) $row['mime'], 0, 100), 'updated_at' => $now], ['id' => $id, 'status' => $was]);
+            // The chat was erased, or the message deleted, while the file was travelling.
             if ($kept === 0) { $this->remove([(string) $row['file']]); return null; }
             return 'stored';
         } catch (MediaTooLargeException) {
-            return $this->settle($id, 'too_large'); // Meta had not declared the size
+            return $this->settle($id, $was, 'too_large'); // Meta had not declared the size
         } catch (\Throwable $e) {
             error_log('Bakata WhatsApp media: ' . get_class($e)); // never the address, the token or the content
-            $this->settle($id, $attempt >= self::MAX_ATTEMPTS ? 'unavailable' : 'pending');
+            $this->settle($id, $was, $attempt >= self::MAX_ATTEMPTS ? 'unavailable' : 'pending');
             return 'retry';
         }
     }
@@ -199,9 +203,9 @@ final class MediaLibrary
         return max($now + self::MIN_RETRY, min($due, $latest));
     }
 
-    private function settle(int $id, string $status): string
+    private function settle(int $id, string $was, string $status): string
     {
-        $this->store->db->update('media_files', ['status' => $status, 'updated_at' => $this->store->clock->now()], ['id' => $id]);
+        $this->store->db->update('media_files', ['status' => $status, 'updated_at' => $this->store->clock->now()], ['id' => $id, 'status' => $was]);
         return $status;
     }
 
@@ -377,6 +381,22 @@ final class MediaLibrary
         }
     }
 
+    /**
+     * Removes the files of deleted messages: the file first, its row only once the file is really gone, so whatever is
+     * interrupted or fails is tried again. Call it outside any transaction.
+     */
+    public function purgeRevoked(): void
+    {
+        foreach ($this->store->db->all('SELECT id,file FROM ' . $this->t('media_files') . ' WHERE status=?', ['revoked']) as $row) {
+            $path = $this->path((string) $row['file']);
+            if ($path === null) { continue; }
+            $this->remove([(string) $row['file']]);
+            clearstatcache();
+            if (file_exists($path) || file_exists($path . '.part')) { continue; }
+            $this->store->db->exec('DELETE FROM ' . $this->t('media_files') . ' WHERE id=?', [(int) $row['id']]);
+        }
+    }
+
     /** Forgets files whose message is gone or older than MAX_AGE, then removes anything in the folder that no row owns. */
     public function sweep(): void
     {
@@ -388,6 +408,7 @@ final class MediaLibrary
             return array_map('strval', array_column($rows, 'file'));
         });
         $this->remove($gone);
+        $this->purgeRevoked();
         $root = $this->root();
         if ($root === null || !is_dir($root)) { return; }
         foreach (scandir($root) ?: [] as $name) {

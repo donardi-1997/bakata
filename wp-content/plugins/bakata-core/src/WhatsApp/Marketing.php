@@ -388,16 +388,24 @@ final class Marketing
         return $out;
     }
 
-    /** When somebody answers, the chat shows what they received: whoever attends them, person or AI, needs to know. */
-    public function showInChat(array $conversation): void
+    /** When somebody answers, the chat shows what they received: whoever attends them, person or AI, needs to know. @return array<int,string> added messages: id => wamid */
+    public function showInChat(array $conversation): array
     {
+        $added=[];
         foreach($this->store->db->all('SELECT id,intent_key,payload,wamid,status,created_at FROM '.$this->t('outbox').' WHERE contact_id=? AND purpose=? AND source=? AND conversation_id IS NULL AND created_at>? AND status IN (?,?,?) ORDER BY id DESC LIMIT 3',
             [(int)$conversation['contact_id'],'marketing','campaign',$this->now()-30*86400,'sent','delivered','read']) as $row){
             $c=$this->find((int)explode(':',(string)$row['intent_key'])[1]);if($c===null)continue;
-            $message=$this->store->addMessage($conversation,'out','template',(string)(Store::decode((string)$row['payload'])['_read']??'')?:'Campaña «'.$c['name'].'»','campaign',(string)$row['wamid'],null,(int)$row['id'],(string)$row['status']);
+            // Deleted in the app before it was shown here: it appears as deleted, without its words.
+            $person=$this->store->contactById((int)$conversation['contact_id']);
+            $revoked=$this->store->wasRevoked([$person['bsuid']??null,$person['phone_hash']??null],(string)$row['wamid']);
+            $body=$revoked?null:((string)(Store::decode((string)$row['payload'])['_read']??'')?:'Campaña «'.$c['name'].'»');
+            $message=$this->store->addMessage($conversation,'out',$revoked?'revoked':'template',$body,'campaign',(string)$row['wamid'],null,(int)$row['id'],(string)$row['status']);
+            if($revoked&&$message>0)$this->store->revokeMessage(['id'=>$message,'conversation_id'=>$conversation['id']]);
             $this->store->db->update('messages',['created_at'=>(int)$row['created_at']],['id'=>$message]);
             $this->store->db->update('outbox',['conversation_id'=>(int)$conversation['id']],['id'=>(int)$row['id']]);
+            if($message>0)$added[$message]=(string)$row['wamid'];
         }
+        return $added;
     }
 
     private function sanitizeSegment(array $segment):array

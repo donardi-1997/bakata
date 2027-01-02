@@ -105,14 +105,14 @@ final class Presenter
     public static function author(array $message,?string $operator=null): string
     {
         if($message['direction']==='in')return 'Cliente';
-        return match((string)$message['author']){'agent'=>'IA','workflow'=>'Automatización','campaign'=>'Campaña','human'=>$operator??'Equipo',default=>'Bakatá'};
+        return match((string)$message['author']){'agent'=>'IA','workflow'=>'Automatización','campaign'=>'Campaña','human'=>$operator??'Equipo','phone'=>'Desde el celular',default=>'Bakatá'};
     }
 
     /** What arrived, in a word; the files themselves are rendered by AdminViews. */
     public static function media(string $type): string
     {
         return ['image'=>'Imagen','audio'=>'Audio','video'=>'Video','document'=>'Documento','sticker'=>'Sticker','location'=>'Ubicación','contacts'=>'Contacto compartido','reaction'=>'Reacción',
-            'order'=>'Pedido desde el catálogo','button'=>'Respuesta con botón','interactive'=>'Respuesta interactiva','template'=>'Plantilla','system'=>'Aviso de WhatsApp'][$type]??'Mensaje que el panel no puede mostrar';
+            'order'=>'Pedido desde el catálogo','button'=>'Respuesta con botón','interactive'=>'Respuesta interactiva','template'=>'Plantilla','system'=>'Aviso de WhatsApp','revoked'=>'Se eliminó este mensaje'][$type]??'Mensaje que el panel no puede mostrar';
     }
 
     public static function initials(?string $name): string

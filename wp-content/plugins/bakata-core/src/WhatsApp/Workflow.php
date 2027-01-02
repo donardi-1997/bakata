@@ -649,7 +649,7 @@ final class WorkflowEngine
         $stop=$workflow===null?'deleted':($workflow['status']!=='active'?'paused':($node===null?'step_removed':$this->settled($run)));
         if($stop!==null){$this->flows->finish($run,'cancelled',$stop);return ['cancelled',$run,null];}
         $context=Store::decode((string)$run['context']);unset($context['stop_on_reply'],$context['tries']);
-        $outcome=$this->execute($node,$run,$context,(int)$workflow['id']);
+        $outcome=$this->leftToThePhone($node,$run)?['result'=>'person_attending']:$this->execute($node,$run,$context,(int)$workflow['id']);
         if(isset($outcome['fail'])||isset($outcome['stop'])){
             $status=isset($outcome['fail'])?'failed':'cancelled';$this->flows->finish($run,$status,$outcome['fail']??$outcome['stop']);
             return [$status,$run,null];
@@ -664,6 +664,18 @@ final class WorkflowEngine
         return [$status,$run,$outcome['notice']??null];
     }
 
+    /**
+     * A chat taken from the phone is not written to, closed or handed back by an automation; its other steps go on.
+     * Notices about an order (order and shipping runs) still leave.
+     */
+    private function leftToThePhone(array $node,array $run): bool
+    {
+        $writes=in_array($node['type'],['action.reply','action.template'],true);
+        if(!$writes&&!in_array($node['type'],['action.close','action.mode'],true))return false;
+        if($writes&&preg_match('/:(order|shipping):/',(string)$run['event_key'])===1)return false;
+        return $this->store->heldByPhone((int)$run['contact_id']);
+    }
+
     /** A run for a waiting customer looks again at every step: the reason why it has nothing left to do, if any. */
     private function settled(array $run): ?string
     {
@@ -674,8 +686,8 @@ final class WorkflowEngine
             // The customer wrote again before the turn came: the wait starts over with that message.
             if($this->store->db->one('SELECT id FROM '.$this->t('messages').' WHERE conversation_id=? AND direction=? AND id>?',[$chat,'in',$message])!==null)return 'customer_replied';
         }
-        return $this->store->db->one('SELECT r.id FROM '.$this->t('messages').' r LEFT JOIN '.$this->t('outbox').' o ON o.id=r.outbox_id WHERE r.conversation_id=? AND r.id>? AND r.author=? AND COALESCE(o.status,r.status) NOT IN (?,?,?)',
-            [$chat,$message,'human','failed','blocked','cancelled'])!==null?'already_answered':null;
+        return $this->store->db->one('SELECT r.id FROM '.$this->t('messages').' r LEFT JOIN '.$this->t('outbox').' o ON o.id=r.outbox_id WHERE r.conversation_id=? AND r.id>? AND r.author IN (?,?) AND COALESCE(o.status,r.status) NOT IN (?,?,?)',
+            [$chat,$message,'human','phone','failed','blocked','cancelled'])!==null?'already_answered':null;
     }
 
     /** @return array{out?:string,result?:string,wait?:int,own_mode?:bool,notice?:array,fail?:string,stop?:string} */

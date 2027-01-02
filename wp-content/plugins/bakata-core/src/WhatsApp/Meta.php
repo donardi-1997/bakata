@@ -516,6 +516,12 @@ final class EventNormalizer
                         $event = self::status($status, $phoneId);
                         if ($event !== null) { $events[] = $event; }
                     }
+                } elseif ($field === 'smb_message_echoes') {
+                    // What the business wrote in the WhatsApp Business app, never a customer message.
+                    foreach (is_array($value['message_echoes'] ?? null) ? $value['message_echoes'] : [] as $echo) {
+                        $event = self::echoed($echo, $phoneId);
+                        if ($event !== null) { $events[] = $event; }
+                    }
                 } elseif ($field === 'message_template_status_update') {
                     $name = (string) ($value['message_template_name'] ?? '');
                     if ($name !== '') {
@@ -607,6 +613,38 @@ final class EventNormalizer
                 break;
         }
         return $event;
+    }
+
+    /** An app message (`echo`), or a later deletion or edit of one. The customer is `to` / `to_user_id`. */
+    private static function echoed(mixed $e, string $phoneId): ?array
+    {
+        if (!is_array($e)) { return null; }
+        foreach (['to', 'to_user_id'] as $recipient) {
+            if (isset($e[$recipient]) && !is_string($e[$recipient])) { return null; }
+        }
+        if (($e['to_user_id'] ?? '') !== '' && !Phone::isBsuid($e['to_user_id'])) { return null; }
+        $customer = ['id' => $e['id'] ?? null, 'from' => $e['to'] ?? null, 'from_user_id' => $e['to_user_id'] ?? null,
+            'timestamp' => $e['timestamp'] ?? 0];
+        $type = $e['type'] ?? '';
+        if ($type !== 'revoke' && $type !== 'edit') {
+            $event = self::message($customer + $e, [], $phoneId);
+            return $event === null ? null : ['kind' => 'echo', 'key' => 'echo:' . $event['wamid']] + $event;
+        }
+        $change = is_array($e[$type] ?? null) ? $e[$type] : [];
+        $original = self::text($change['original_message_id'] ?? null, 191);
+        $new = $type === 'edit' && is_array($change['message'] ?? null) ? $change['message'] : [];
+        $event = self::message($customer + ['type' => $new['type'] ?? ''] + $new, [], $phoneId);
+        if ($event === null || $original === null) { return null; }
+        if ($type === 'edit') {
+            // Only a new text, or a new (possibly empty) caption, is an edit the chat can show.
+            $readable = $event['type'] === 'text' ? $event['text'] !== null
+                : in_array($event['type'], ['image', 'video', 'document'], true) && is_array($new[$event['type']] ?? null);
+            if (!$readable) { return null; }
+        }
+        return ['kind' => 'echo_' . $type, 'wamid' => $event['wamid'], 'original' => $original, 'bsuid' => $event['bsuid'],
+            'phone' => $event['phone'], 'phone_number_id' => $phoneId, 'timestamp' => $event['timestamp'],
+            'text' => $type === 'edit' ? $event['text'] : null,
+            'key' => 'echo_' . $type . ':' . hash('sha256', $event['wamid'] . '|' . $original . '|' . $event['timestamp'] . '|' . $event['text'])];
     }
 
     private static function status(mixed $s, string $phoneId): ?array

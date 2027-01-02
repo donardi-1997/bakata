@@ -536,6 +536,7 @@ final class Store
             throw new \InvalidArgumentException('Invalid conversation mode.');
         }
         $this->resetCounter('loop:' . $conversationId); // whoever changes it takes over from the loop guard
+        if ($mode === 'ai') { $this->resetCounter('phone:' . $conversationId); }
         $this->db->update('conversations', ['mode' => $mode, 'assigned_to' => $assignee, 'updated_at' => $this->now()], ['id' => $conversationId]);
         $this->audit($actor, 'conversation.mode', 'conversation', (string) $conversationId, ['mode' => $mode, 'assigned_to' => $assignee]);
     }
@@ -573,6 +574,89 @@ final class Store
         $this->db->insert('media_files', ['message_id' => $messageId, 'contact_id' => $contactId, 'file' => bin2hex(random_bytes(16)),
             'mime' => mb_substr((string) ($media['mime_type'] ?? ''), 0, 100), 'status' => 'pending', 'next_attempt_at' => $now,
             'created_at' => $now, 'updated_at' => $now], true);
+    }
+
+    /**
+     * Forgets the content of a message deleted in the app. Its file row stays as `revoked`: nothing serves or downloads
+     * it, and MediaLibrary::purgeRevoked removes the file, then the row, once this is committed.
+     */
+    public function revokeMessage(array $message): void
+    {
+        $id = (int) $message['id'];
+        $this->db->update('media_files', ['status' => 'revoked', 'updated_at' => $this->now()], ['message_id' => $id]);
+        $this->db->update('messages', ['type' => 'revoked', 'body' => null, 'media' => null, 'updated_at' => $this->now()], ['id' => $id]);
+        $this->repreview($message, 'Se eliminó este mensaje');
+    }
+
+    /**
+     * Remembers a deletion whose original has not arrived: only a hash of each recipient identifier and the message id.
+     *
+     * @param list<?string> $recipients BSUID and/or phone hash
+     */
+    public function rememberRevoked(array $recipients, string $wamid): void
+    {
+        foreach (array_filter($recipients) as $recipient) {
+            $this->bump(self::revokedKey((string) $recipient, $wamid), MediaLibrary::MAX_AGE);
+        }
+    }
+
+    /** @param list<?string> $recipients */
+    public function wasRevoked(array $recipients, string $wamid): bool
+    {
+        foreach (array_filter($recipients) as $recipient) {
+            if ($this->counter(self::revokedKey((string) $recipient, $wamid)) > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static function revokedKey(string $recipient, string $wamid): string
+    {
+        return 'revoked:' . hash('sha256', $recipient . '|' . $wamid);
+    }
+
+    // ---------- chats taken from the phone ----------
+
+    /**
+     * Someone wrote from the phone: until the chat is returned to the AI, automations do not act on it. AI and automation
+     * sends not yet sent are cancelled, except notices about an order (order and shipping runs).
+     */
+    public function holdForPhone(array $conversation): void
+    {
+        $key = 'phone:' . (int) $conversation['id'];
+        // Never expires: only returning the chat to the AI (setMode) removes it.
+        $this->db->insert('counters', ['k' => $key, 'n' => 1, 'expires_at' => PHP_INT_MAX], true);
+        $contact = (int) $conversation['contact_id'];
+        $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET status=?, error=?, updated_at=? WHERE contact_id=? AND (source=? OR (source=? AND order_id IS NULL)) AND status IN (?,?)',
+            ['cancelled', 'phone_took_chat', $this->now(), $contact, 'agent', 'workflow', 'queued', 'retry']);
+    }
+
+    /** True while the open chat of the contact is held because of the phone. */
+    public function heldByPhone(int $contactId): bool
+    {
+        $open = $this->db->one('SELECT id FROM ' . $this->t('conversations') . ' WHERE open_key=?', [$contactId]);
+        return $open !== null && $this->counter('phone:' . (int) $open['id']) > 0;
+    }
+
+    /** New text or caption of a message edited in the app. A deleted message and an older edit change nothing. */
+    public function editMessage(array $message, ?string $body, int $at): void
+    {
+        $media = self::decode($message['media'] ?? null);
+        if ($message['type'] === 'revoked' || ($message['type'] === 'text' && $body === null) || (int) ($media['edited'] ?? 0) > $at) {
+            return;
+        }
+        $media['edited'] = max(1, $at);
+        $this->db->update('messages', ['body' => $body, 'media' => self::json($media), 'updated_at' => $this->now()], ['id' => (int) $message['id']]);
+        $this->repreview($message, $body === null ? '[' . $message['type'] . ']' : mb_substr((string) preg_replace('/\s+/', ' ', $body), 0, 150));
+    }
+
+    /** The chat keeps no old words as its preview (and search text) when its last message changes. */
+    private function repreview(array $message, string $preview): void
+    {
+        $this->db->exec('UPDATE ' . $this->t('conversations') . ' SET last_preview=?, updated_at=? WHERE id=? AND NOT EXISTS(SELECT 1 FROM '
+            . $this->t('messages') . ' WHERE conversation_id=? AND id>?)',
+            [$preview, $this->now(), (int) $message['conversation_id'], (int) $message['conversation_id'], (int) $message['id']]);
     }
 
     /** @return list<array<string,mixed>> */
@@ -629,6 +713,29 @@ final class Store
         $this->db->exec('UPDATE ' . $this->t('inbox') . ' SET status=?, locked_until=0, next_attempt_at=?, error=?, updated_at=? WHERE id=? AND lock_token=?',
             [$dead ? 'dead' : 'pending', $this->now() + self::backoff($attempts), mb_substr($error, 0, 255), $this->now(), (int) $job['id'], $job['lock_token']]);
         if ($dead) { $this->audit('system', 'inbox.dead', 'inbox', (string) $job['id'], ['error' => mb_substr($error, 0, 120)]); }
+    }
+
+    /** Keeps an edit whose original has not arrived. It is not retried; erasure and retention remove it like any receipt. */
+    public function inboxAwaitOriginal(array $job): void
+    {
+        $this->db->exec('UPDATE ' . $this->t('inbox') . ' SET status=?, locked_until=0, error=NULL, updated_at=? WHERE id=? AND lock_token=?',
+            ['awaiting', $this->now(), (int) $job['id'], $job['lock_token']]);
+    }
+
+    /** @return array<int,array<string,mixed>> waiting edits of one message, by inbox row id */
+    public function waitingEdits(string $wamid): array
+    {
+        $edits = [];
+        foreach ($this->db->all('SELECT id,payload FROM ' . $this->t('inbox') . ' WHERE status=? AND kind=?', ['awaiting', 'echo_edit']) as $row) {
+            $event = self::decode($row['payload']);
+            if (($event['original'] ?? null) === $wamid) { $edits[(int) $row['id']] = $event; }
+        }
+        return $edits;
+    }
+
+    public function editApplied(int $inboxId): void
+    {
+        $this->db->exec('UPDATE ' . $this->t('inbox') . ' SET status=?, updated_at=? WHERE id=?', ['done', $this->now(), $inboxId]);
     }
 
     /** Re-queue an inbox processing job whose worker died; it is reclaimed by claim() after the lock expires. */
