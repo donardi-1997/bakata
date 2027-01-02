@@ -382,4 +382,33 @@ post($e,customer('wamid.C1','hola'));work($e);
 $m=rows($e,'messages');
 ok($m[0]['body']==='precio nuevo'&&str_contains(article($e,1,(int)$m[0]['id']),'Editado')&&!str_contains(thread($e,1),'precio viejo')&&rows($e,'inbox')[0]['status']==='done','the waiting edit applies to the campaign message');
 
+// ---------------------------------------------------------------- S8: the name shows again when the author changes
+$e=$env();post($e,customer('wamid.C1','hola'));work($e);
+$panel=$e['store']->addMessage($e['store']->conversationById(1),'out','text','desde el panel','human',null,null,null,'sent');
+post($e,echoes(echoed('wamid.E1','text',['body'=>'uno'])),echoes(echoed('wamid.E2','text',['body'=>'dos'])));work($e);
+$grouped=static fn(int $id):bool=>preg_match('#<article class="[^"]*\bis-next\b[^"]*" data-id="'.$id.'">#',thread($e,1))===1;
+[$first,$second]=array_map('intval',array_slice(array_column(rows($e,'messages'),'id'),-2));
+ok(!$grouped($first)&&str_contains(article($e,1,$first),'>Desde el celular</p>'),'a phone message after a panel one is named');
+ok($grouped($second)&&!$grouped($panel),'the same author in a row is named once');
+
+// ---------------------------------------------------------------- S7: the album placeholder of the app is not a bubble
+$album=static fn(string $id):array=>echoes(echoed($id,'unsupported',['type'=>'album']));
+$e=$env();post($e,customer('wamid.C1','hola'));work($e);$e['clock']->advance(60);
+ok(post($e,$album('wamid.AL'))===1,'the placeholder is stored');work($e);
+$row=static fn(string $wamid):int=>(int)(array_column(rows($e,'messages'),'id','wamid')[$wamid]??0);
+$id=$row('wamid.AL');$c=rows($e,'conversations')[0];
+ok($id>0&&$c['mode']==='human'&&$e['store']->heldByPhone(1)&&(int)$c['unread']===1,'it holds the chat like any echo');
+ok(!str_contains(thread($e,1),'data-id="'.$id.'"')&&!str_contains(thread($e,1),'no puede mostrar'),'and is not shown in the thread');
+ok(str_contains(listing($e),'Desde el celular: </span>Álbum</span>'),'the list names it if it is the last message');
+ok(post($e,$album('wamid.AL'))===0,'redelivery is not a new event');
+post($e,echoes(echoed('wamid.P','image',['id'=>'7770001','mime_type'=>'image/jpeg'])));work($e);
+$photo=$row('wamid.P');
+ok(str_contains(article($e,1,$photo),'Imagen')&&preg_match('#<article class="[^"]*is-next[^"]*" data-id="'.$photo.'">#',thread($e,1))===0,'the files show, with their author');
+// A chat that starts with the placeholder has no empty day and says there is nothing yet.
+$e=$env();post($e,$album('wamid.AL'));work($e);
+ok(str_contains(thread($e,1),'Todavía no hay mensajes en este chat.')&&!str_contains(thread($e,1),'bk-wa-day'),'nothing to show yet');
+// Any other unsupported echo, and a customer album, keep their notice.
+$e=$env();post($e,echoes(echoed('wamid.O','unsupported',['type'=>'poll_creation'])),change('messages','messages',[['from'=>'573001112233','id'=>'wamid.CA','timestamp'=>(string)NOW,'type'=>'unsupported','unsupported'=>['type'=>'album']]]));work($e);
+foreach(rows($e,'messages') as $row)ok($row['type']==='unsupported'&&str_contains(article($e,1,(int)$row['id']),'Mensaje que el panel no puede mostrar'),'the notice stays for '.$row['wamid']);
+
 echo "BCC echoes: OK\n";

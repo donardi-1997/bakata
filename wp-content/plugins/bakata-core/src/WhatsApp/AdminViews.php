@@ -201,10 +201,12 @@ final class AdminViews
     /** @param array{messages:list<array>,older:bool} $thread */
     public static function messages(array $thread,Presenter $p,bool $live,int $id,array $filters,bool $history=false): string
     {
-        if($thread['messages']===[])return '<p class="bk-wa-nothing">Todavía no hay mensajes en este chat.</p>';
+        // An album is only announced by this row; its files arrive as their own messages.
+        $shown=array_filter($thread['messages'],static fn(array $m):bool=>$m['type']!=='album');
+        if($shown===[]&&!$thread['older'])return '<p class="bk-wa-nothing">Todavía no hay mensajes en este chat.</p>';
         $out=$thread['older']?'<p class="bk-wa-older"><a class="button" href="'.esc_url(self::url(['conversation_id'=>$id,'before'=>(int)$thread['messages'][0]['id']]+$filters)).'">Ver mensajes anteriores</a></p>':'';
         $day='';$previous='';
-        foreach($thread['messages'] as $message){
+        foreach($shown as $message){
             $at=(int)$message['created_at'];$label=$p->day($at);
             if($label!==$day){$out.='<h3 class="bk-wa-day"><span>'.esc_html($label).'</span></h3>';$day=$label;$previous='';}
             $in=$message['direction']==='in';$author=Presenter::author($message);$delivery=$message['delivery']===null?null:Presenter::delivery($message['delivery'],$live);$draft=($message['delivery']['state']??'')==='draft';
@@ -214,13 +216,13 @@ final class AdminViews
             if($message['type']==='revoked')$body='<p class="bk-wa-message__media">'.esc_html(Presenter::media('revoked')).'</p>';
             elseif(in_array($message['type'],$in||$message['author']==='phone'?MediaLibrary::TYPES:['image','video'],true))$body=self::file($message).$body;
             elseif($message['type']!=='text'&&$message['type']!=='template'&&$message['type']!=='button'&&$message['type']!=='interactive')$body='<p class="bk-wa-message__media">'.esc_html(Presenter::media((string)$message['type'])).'<span> · el panel todavía no muestra archivos</span></p>'.$body;
-            $out.='<article class="bk-bcc-message bk-bcc-message--'.($in?'in':'out').' is-'.$kind.($draft?' is-draft':'').($previous===$kind.($draft?'d':'')?' is-next':'').'" data-id="'.(int)$message['id'].'">'
+            $out.='<article class="bk-bcc-message bk-bcc-message--'.($in?'in':'out').' is-'.$kind.($draft?' is-draft':'').($previous===($run=$kind.'|'.$author.($draft?'d':''))?' is-next':'').'" data-id="'.(int)$message['id'].'">'
                 .'<p class="bk-wa-message__who'.($in?' screen-reader-text':'').'">'.($draft?self::icon('spark'):'').esc_html($draft?'Borrador de la IA · no enviado':$author).'</p>'.$body
                 .'<p class="bk-wa-message__foot"><time datetime="'.esc_attr(gmdate('c',$at)).'">'.esc_html($p->time($at)).'</time>'
                 .(!empty($message['edited'])&&$message['type']!=='revoked'?'<span>Editado</span>':'')
                 .($delivery!==null&&!$draft?self::state($delivery,(string)($message['delivery']['state']??'')):'').'</p>'
                 .($draft&&!$history?'<button type="button" class="button button-small bk-wa-js" data-wa-draft="'.esc_attr((string)$message['body']).'">Usar como respuesta</button>':'').'</article>';
-            $previous=$kind.($draft?'d':'');
+            $previous=$run;
         }
         return $out;
     }

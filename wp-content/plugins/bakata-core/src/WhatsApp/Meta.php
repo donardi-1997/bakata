@@ -628,6 +628,8 @@ final class EventNormalizer
         $type = $e['type'] ?? '';
         if ($type !== 'revoke' && $type !== 'edit') {
             $event = self::message($customer + $e, [], $phoneId);
+            // The app announces an album before its files: kept as an echo, but it is not a message to read.
+            if ($event !== null && $type === 'unsupported' && ($e['unsupported']['type'] ?? null) === 'album') { $event['type'] = 'album'; }
             return $event === null ? null : ['kind' => 'echo', 'key' => 'echo:' . $event['wamid']] + $event;
         }
         $change = is_array($e[$type] ?? null) ? $e[$type] : [];
