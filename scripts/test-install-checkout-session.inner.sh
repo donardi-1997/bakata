@@ -70,6 +70,12 @@ out=$(run) || fail "check applied: $out"; has "$out" "ya aplicado"
 echo "ok apply: only the session address goes on; WordPress and the logs never see the token; repeat"
 out=$(run --rollback) || fail "rollback: $out"; sleep 1; old rollback; [ "$(code '/checkout/?session=a.b.c')" = 404 ] || fail "rollback: still redirecting"
 out=$(run --rollback) || fail "second rollback: $out"; has "$out" "no estaba"; echo "ok rollback"
+# A rollback whose reload failed leaves the old file on disk and the redirect live: the retry has to finish it.
+out=$(run --apply) || fail "apply again: $out"; sleep 1
+out=$(RELOAD_FAIL=1 run --rollback) && fail "rollback with a failed reload"; has "$out" "ALTO"; old rollback-reload
+[ "$(code '/checkout/?session=a.b.c')" = 302 ] || fail "rehearsal: the redirect should still be served"
+out=$(run --rollback) || fail "retried rollback: $out"; [ "$(code '/checkout/?session=a.b.c')" = 404 ] || fail "retried rollback: still redirecting: $out"
+old retried-rollback; echo "ok rollback retried after a failed reload"
 
 out=$(RELOAD_FAIL=1 run --apply) && fail "apply with a failed reload"; has "$out" "ALTO"; old reload
 out=$(INTERRUPT=1 run --apply) && fail "interrupted apply succeeded"; has "$out" "ALTO"; old interrupted

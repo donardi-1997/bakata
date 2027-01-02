@@ -100,14 +100,21 @@ trap cleanup EXIT; trap 'exit 130' HUP INT TERM
 fail() { echo "$1" >&2; exit 1; }
 
 if [ "$MODE" = --rollback ]; then
-  [ "$HAVE" != "$OLD_SHA" ] || { echo "ESTADO: no estaba aplicado. No se cambio nada."; exit 0; }
-  [ "$HAVE" = "$NEW_SHA" ] || stop "la configuracion instalada no es la que puso este paso"
   BK=$STATE/sales.pre-checkout-session.conf
-  [ -f "$BK" ] && [ "$(sha "$BK")" = "$OLD_SHA" ] || stop "no hay copia anterior valida en $BK"
-  if ! put "$BK" || ! reload; then fail "ALTO: no pude volver atras. Copia en $BK. AVISAR YA."; fi
+  done_msg="ESTADO: configuracion anterior puesta; /checkout/ con argumentos vuelve a dar 404."
+  if [ "$HAVE" = "$OLD_SHA" ]; then
+    # The old file may be on disk while nginx still serves the redirect, after a rollback whose reload failed.
+    done_msg="ESTADO: no estaba aplicado en disco; recargue nginx y /checkout/ con argumentos da 404."
+  else
+    [ "$HAVE" = "$NEW_SHA" ] || stop "la configuracion instalada no es la que puso este paso"
+    [ -f "$BK" ] && [ "$(sha "$BK")" = "$OLD_SHA" ] || stop "no hay copia anterior valida en $BK"
+    put "$BK" || fail "ALTO: no pude volver atras. Copia en $BK. AVISAR YA."
+  fi
+  reload || fail "ALTO: nginx no recargo; puede seguir redirigiendo. Repetir --rollback. AVISAR YA."
   sleep 3
+  [ "$(code GET '/checkout/?session=aaa.bbb')" = '404 ' ] || fail "ALTO: /checkout/ con argumentos no da 404. AVISAR YA."
   [ "$(code GET /wp-login.php)" = '200 ' ] || fail "Volvi a la configuracion anterior, pero el acceso no responde. AVISAR YA."
-  echo "ESTADO: configuracion anterior puesta; /checkout/ con argumentos vuelve a dar 404."
+  echo "$done_msg"
   exit 0
 fi
 

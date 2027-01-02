@@ -39,6 +39,8 @@ namespace {
             .'<h3>¿Cómo se lava?</h3><p>Con agua y jabón suave.</p><p><strong>¿Es pesada?</strong> No, se mueve con una mano.</p><h3>¿Trae pilas?</h3>'),
         80=>new PageProduct(80,'Regadera de alta presión con filtro',94900,'<p>Regadera de mano con 3 modos.</p>'),
         81=>new PageProduct(81,'Tapete para gato',30000,'<h3>¿Hace ruido?</h3><h3>¿Resbala?</h3><p>No resbala en baldosa.</p>'),
+        82=>new PageProduct(82,'Cama para gato',50000,'<p>Cama acolchada.</p><h3>¿Tiene garantía?</h3><p>No, se vende tal cual.</p><h3>¿Hace ruido?</h3><p>No suena nada.</p>'),
+        83=>new PageProduct(83,'Rascador para gato',40000,'<p>Rascador de cartón.</p><p>No tiene garantía.</p><h3>¿Hace ruido?</h3><p>No suena nada.</p>'),
         41=>new PageProduct(41,'Comedero automático para aves',99900,'<p>Dispensador de semillas.</p>','89900'),
     ];
     final class PageShop implements Shop
@@ -130,6 +132,14 @@ namespace {
         $text=chat([41,80],'precio del comedero',$q);
         at(str_contains($text,$warranty),'S6 «'.$q.'»: '.$text);
         at(preg_match('/\b(?:no|sin)\b[^.?\n]{0,30}garant|No encontré|No manejamos|La ficha no/iu',$text)!==1,'S6 never denies it «'.$q.'»: '.$text);
+    }
+
+    // A page that denies a warranty, under its question or in a sentence, is never quoted; the rest still is.
+    foreach([82=>'la cama',83=>'el rascador'] as $id=>$it)foreach(['tiene garantia?','me interesa','mas informacion','sirve para exteriores?','que caracteristicas tiene?',"¿Tiene garantía?\n¿Hace ruido?"] as $q){
+        $text=chat([$id,80],'precio de '.$it,$q);$label="R3-001 $id «{$q}»: ".$text;
+        at(preg_match('/tal cual|No tiene garant|¿Tiene garant/iu',$text)!==1,$label);
+        if(str_contains($q,'garant'))at(str_contains($text,$warranty),$label);
+        if(str_contains($q,'ruido'))at(str_contains($text,'No suena nada.'),$label);
     }
 
     echo "BCC page answers: OK\n";

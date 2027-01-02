@@ -340,14 +340,25 @@ final class Sales
         $out=[];
         foreach(explode("\n",$p['text']) as $part){
             $all=preg_split('/(?<=[.!?;])\s+/u',$part,-1,PREG_SPLIT_NO_EMPTY);
+            $hide=false;
             foreach($all as $i=>$x){
-                if(!self::isQuestion($x)){$out[]=[$x,[$x]];continue;}
-                $says=[];for($j=$i+1;isset($all[$j])&&!self::isQuestion($all[$j]);$j++)$says[]=$all[$j];
+                // A page that denies the warranty is never quoted, in its own sentence or as the answer under its question or heading: a person answers it.
+                $asks=self::isQuestion($x);
+                if($asks||preg_match('/^garant[a-z]*$/',Words::plain($x))===1){
+                    $hide=false;if(self::ofWarranty($x))for($j=$i+1;isset($all[$j])&&!self::isQuestion($all[$j]);$j++)$hide=$hide||self::denies($all[$j]);
+                    if($hide)$out[]=['?',[]]; // the bare mark still ends what is shown of the page
+                }
+                if($hide||(self::ofWarranty($x)&&self::denies($x)))continue;
+                if(!$asks){$out[]=[$x,[$x]];continue;}
+                $says=[];for($j=$i+1;isset($all[$j])&&!self::isQuestion($all[$j]);$j++)if(!self::ofWarranty($all[$j])||!self::denies($all[$j]))$says[]=$all[$j];
                 $out[]=[$x,$says];
             }
         }
         return $out;
     }
+
+    private static function ofWarranty(string $sentence): bool { return Meaning::has(Words::plain($sentence),'\bgarant'); }
+    private static function denies(string $sentence): bool { return Meaning::has(Words::plain($sentence),'\b(?:no|sin|ni|nunca|ningun[a-z]*|tal cual)\b'); }
 
     private static function isQuestion(string $sentence): bool { return preg_match('/\?["\'»)\s]*$/u',$sentence)===1; }
 
