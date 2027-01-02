@@ -11,6 +11,7 @@ final class AdminPanel
     public const SLUG = 'bakata-intelligence';
     public static function register(): void
     {
+        add_action('admin_enqueue_scripts',[self::class,'menuScript']);
         add_action('admin_menu', [self::class, 'menu']);
         // After WP has resolved page hooks and access, compact only the rendered menu.
         add_action('admin_head', [self::class, 'compactMenu'], 100);
@@ -46,6 +47,15 @@ final class AdminPanel
             if (isset($entry[2]) && is_string($entry[2]) && AdminNavigation::group($entry[2])===$group) return $entry[2];
         }
         return $selected;
+    }
+
+    /** «Ocultar menú», for every page that prints AdminCharts::header(); its styles are in intelligence-admin.css. */
+    public static function menuScript(): void
+    {
+        $page=$_GET['page']??'';
+        if (!is_string($page) || !AdminNavigation::contains($page) || !current_user_can(AdminNavigation::capability($page))) return;
+        $file=dirname(__DIR__,2).'/assets/intelligence-admin.js';
+        wp_enqueue_script('bakata-intelligence-admin',plugins_url('assets/intelligence-admin.js',dirname(__DIR__,2).'/bakata-core.php'),[],(string)(filemtime($file)?:'1'),true);
     }
 
     /**

@@ -67,6 +67,10 @@ ok(preg_match('/<label for="wa-file">Foto o video \(opcional\)<\/label>/',$form)
 ok(str_contains($form,'JPG o PNG hasta 5 MB, o video MP4 hasta 16 MB')&&str_contains($form,'MOV')&&str_contains($form,'HEIC')&&str_contains($form,'1.024'),'it says what is accepted');
 ok(preg_match('/<textarea id="wa-body" name="body"[^>]*maxlength="4096"/',$form)===1&&preg_match('/<textarea[^>]*\srequired/',$form)===0,'without JavaScript a file can go without caption');
 ok(!str_contains($form,'El servidor hoy'),'no server warning when it takes the biggest file');
+// The file field lives in a native disclosure behind a round button, so it opens without JavaScript; the chosen file can be removed.
+ok(preg_match('/<details class="bk-wa-plus"[^>]*><summary aria-label="Adjuntar foto o video"[^>]*>.*?<input id="wa-file" type="file".*?id="wa-file-help".*?<\/details>/s',$form)===1,'the attach button holds the file field and its limits');
+ok(preg_match('/<div class="bk-wa-preview" data-wa-preview hidden><img data-wa-thumb alt="" hidden[^>]*\/?>.*?role="status" data-wa-picked.*?<button type="button"[^>]*data-wa-drop/s',$form)===1,'a removable preview of the chosen file');
+ok(preg_match('/<button type="submit" class="[^"]*bk-wa-send[^"]*" title="Enviar">.*?<span>Enviar<\/span><\/button>/s',$form)===1,'the round send button keeps its name');
 $GLOBALS['limit']=2*1048576;ok(str_contains(AdminViews::replyForm(['mode'=>'human'],$chat),'El servidor hoy solo acepta archivos de hasta 2 MB.'),'a lower server limit is shown');$GLOBALS['limit']=64*1048576;
 ok(str_contains(AdminViews::chat($store,$cfg,$chat,$none),'type="file"'),'offered while a text reply is');
 $db->update('contacts',['last_inbound_at'=>time()-90000],['id'=>(int)$contact['id']]);ok(!str_contains(AdminViews::chat($store,$cfg,$chat,$none),'type="file"'),'not outside the 24 h window');$fresh();

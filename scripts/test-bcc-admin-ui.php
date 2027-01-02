@@ -57,6 +57,25 @@ ok(str_contains(AdminViews::chat($store,$cfg,99999,$none),'Este chat ya no exist
 // The header never says that the AI attends when all it does is prepare drafts.
 $store->setMode($id,'ai',null,'t');ok(str_contains(AdminViews::chat($store,$cfg,$id,$none),'la IA solo prepara borradores')&&!str_contains(AdminViews::chat($store,$cfg,$id,$none),'Lo atiende la IA'),'with automatic replies off the header says so');
 $store->setMode($id,'human',7,'t');$last=(int)$db->one('SELECT MAX(id) n FROM '.$db->table('messages').' WHERE conversation_id=?',[$id])['n'];ok(str_contains(AdminViews::chat($store,$cfg,$id,$none),'name="last_seen" value="'.$last.'"'),'the reply says which message was the last one on screen');
+// Sent, delivered and read are ticks with their name for screen readers; anything else stays in words. The list shows the same ticks.
+$presenter=Bakata\Core\WhatsApp\Presenter::fromConfig($cfg,$now);
+$thread=static fn(string $state):string=>AdminViews::messages(['older'=>false,'messages'=>[['id'=>1,'direction'=>'out','author'=>'human','type'=>'text','body'=>'Hola','created_at'=>$now,'delivery'=>['state'=>$state,'error'=>null,'next_attempt_at'=>0]]]],$presenter,true,1,$none);
+foreach(['sent'=>['Enviado','check'],'delivered'=>['Entregado','checks'],'read'=>['Leído','checks']] as $state=>[$word,$icon])ok(preg_match('/<span class="bk-wa-state is-[a-z]+ is-tick" title="'.$word.'"><svg[^>]*><use href="#wa-i-'.$icon.'"\/><\/svg><span class="screen-reader-text">'.$word.'<\/span><\/span>/u',$thread($state))===1,"$state is a tick");
+ok(str_contains($thread('ambiguous'),'Sin confirmar: no sabemos si llegó')&&!str_contains($thread('ambiguous'),'is-tick'),'an unconfirmed send stays in words');
+$list=static fn(string $direction,string $state):string=>AdminViews::rows(['more'=>false,'next'=>null,'rows'=>[['id'=>1,'name'=>'Ana','unread'=>0,'last_inbound_at'=>$now,'last_message_at'=>$now,'waiting'=>false,'draft'=>false,'status'=>'open','mode'=>'ai','assigned_to'=>0,'tags'=>'','phone_last4'=>'1','username'=>null,
+    'preview'=>['direction'=>$direction,'author'=>'human','type'=>'text','body'=>'Hola','delivery'=>$direction==='out'?['state'=>$state,'error'=>null,'next_attempt_at'=>0]:null]]]],$none,0,$presenter,[],true);
+ok(preg_match('/<span class="bk-wa-row__preview"><span class="bk-wa-tick is-read"><svg[^>]*><use href="#wa-i-checks"\/><\/svg><span class="screen-reader-text">Leído: <\/span><\/span>/u',$list('out','read'))===1,'the list marks a read message');
+ok(!str_contains($list('out','ambiguous'),'bk-wa-tick')&&str_contains($list('out','ambiguous'),'No llegó')&&!str_contains($list('in',''),'bk-wa-tick'),'no ticks on what was not confirmed or was received');
+
+// Every WhatsApp section uses the shared header, with its own tabs on the menu button's row (markup: test-admin-charts.php).
+$_GET['page']='bakata-bcc-inbox';$pill='<a class="bk-wa-live is-off" href="#">Envío real apagado</a>';
+foreach(array_keys(AdminViews::TABS) as $view){
+    $shell=AdminViews::shell($view,$pill,['bandeja'=>2]);
+    ok($shell===Bakata\Core\Intelligence\AdminCharts::header('WhatsApp','Atiende a tus clientes, supervisa la IA y automatiza lo repetitivo.',$pill,AdminViews::tabs($view,['bandeja'=>2]))
+        &&str_contains($shell,'<div class="bk-menu-bar">'.AdminViews::tabs($view,['bandeja'=>2]).'<div class="bk-menu-bar__status">'.$pill.'</div><button type="button" class="bk-menu-toggle" data-bk-menu'),"$view has the shared menu button");
+}
+unset($_GET['page']);
+
 // A word that is also the name of a section survives in the links.
 ok(str_contains(AdminViews::url(['q'=>'bandeja','conversation_id'=>3]),'q=bandeja')&&!str_contains(AdminViews::url(['view'=>'bandeja']),'view='),'searching for «bandeja» is kept');
 
