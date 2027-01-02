@@ -16,7 +16,7 @@ final class WP_REST_Response{public function __construct(public mixed $data=null
 final class WP_Error{public function __construct(public string $code='',public string $message='',public array $data=[]){}}
 foreach(glob($d.'src/Intelligence/Admin*.php') as $x)require_once $x;
 preg_match_all('#src/WhatsApp/([A-Za-z]+)\.php#',(string)file_get_contents($d.'bakata-core.php'),$ff);foreach($ff[1] as $x)require_once $d."src/WhatsApp/$x.php";
-use Bakata\Core\WhatsApp\{Admin,AdminViews,Agent,AgentProvider,Config,FixedClock,Inbox,InboundProcessor,Marketing,MediaLibrary,MediaSource,Migrator,PdoDb,Policy,Presenter,Privacy,Rest,Satisfaction,Store,Worker,WorkflowEngine,WorkflowNotifier,WorkflowStore};
+use Bakata\Core\WhatsApp\{Admin,AdminViews,Agent,AgentProvider,BudgetGuard,CircuitBreaker,Dispatcher,Sender,SendResult,Config,FixedClock,Inbox,InboundProcessor,Marketing,MediaLibrary,MediaSource,Migrator,PdoDb,Policy,Presenter,Privacy,Rest,Satisfaction,Store,Worker,WorkflowEngine,WorkflowNotifier,WorkflowStore};
 function ok(bool $c,string $l):void{if(!$c){fwrite(STDERR,"BCC echoes: $l\n");exit(1);}}
 
 final class Notifier implements WorkflowNotifier{public function notify(int $userId,string $subject,string $body,int $conversationId=0): bool{return true;}}
@@ -270,15 +270,19 @@ ok(rows($e,'conversations')[0]['status']==='closed','a chat taken in the panel b
 $e=$env();$graph($e,'modo',['trigger.message',[]],$wait,['action.mode',['mode'=>'ai']],['action.tag',['operation'=>'add','tag'=>'visto']]);
 post($e,customer('wamid.C1','hola'));work($e);post($e,echoes(echoed('wamid.E1','text',['body'=>'voy'])));$later($e);
 ok(rows($e,'conversations')[0]['mode']==='human'&&str_contains((string)rows($e,'contacts')[0]['tags'],'visto'),'the chat is not given back; steps outside it still happen');
-// Order notices: one already scheduled stays quiet, a later one still goes.
-$e=$env();$graph($e,'pedido',['trigger.order',['status'=>'processing']],$wait,['action.reply',['text'=>'Pedido {{pedido}}']]);
+// Order and shipping notices keep going out: waiting, queued or retrying, also after a second echo. The rest is cancelled.
+$e=$env();$graph($e,'saludo',['trigger.message',[]],['action.reply',['text'=>'Hola']]);
+$graph($e,'pedido',['trigger.order',['status'=>'processing']],$wait,['action.reply',['text'=>'Pedido {{pedido}}']]);
+$graph($e,'envio',['trigger.shipping',['stage'=>'guide']],$wait,['action.reply',['text'=>'Guia {{guia}}']]);
 post($e,customer('wamid.C1','hola'));work($e);$engine=new WorkflowEngine($e['store'],$e['policy'],$e['config'],$e['clock'],new Notifier());
-$engine->onOrder(1,1,'processing',1000);work($e);post($e,echoes(echoed('wamid.E1','text',['body'=>'voy'])));$later($e);
-ok(rows($e,'outbox')===[],'an order run scheduled before the echo does not write');
-$engine->onOrder(1,2,'processing',1000);work($e);$later($e);
-ok(array_column(rows($e,'outbox'),'status')===['queued'],'a later order still notifies');
-post($e,echoes(echoed('wamid.E2','text',['body'=>'otra'])));
-work($e);ok(array_column(rows($e,'outbox'),'status')===['cancelled'],'a notice still queued when the phone writes is not sent');
+$engine->onOrder(1,1,'processing',1000);$engine->onShipping(1,1,['guide'=>'G1','carrier'=>'X','stage'=>'guide','turn'=>1],1000);work($e);$later($e);
+$e['db']->exec('UPDATE '.$e['db']->table('outbox').' SET status=? WHERE order_id=? AND id=(SELECT MIN(id) FROM '.$e['db']->table('outbox').' WHERE order_id=?)',['retry',1,1]);
+$engine->onOrder(1,2,'processing',1000);work($e);
+post($e,echoes(echoed('wamid.E1','text',['body'=>'voy'])));work($e);post($e,echoes(echoed('wamid.E2','text',['body'=>'otra'])));$later($e);
+ok(array_column(rows($e,'outbox'),'status')===['cancelled','retry','queued','queued'],'notices survive the echoes; the automation reply does not');
+$sender=new class implements Sender{public array $texts=[];public function send(array $job,array $contact): SendResult{$this->texts[]=$job['payload']['text']['body'];return new SendResult('wamid.S'.count($this->texts),null,null);}};
+(new Dispatcher($e['store'],$e['policy'],$e['config'],$e['clock'],$sender,new CircuitBreaker($e['store'],$e['config'],$e['clock']),new BudgetGuard($e['store'],$e['config'])))->run();
+ok($sender->texts===['Pedido 1','Guia G1','Pedido 2'],'and they reach the sender');
 // A queued AI reply.
 $e=$env(null,['auto_reply'=>true]);post($e,customer('wamid.C1','precio?'));work($e);
 ok(array_column(rows($e,'outbox'),'status')===['queued'],'the AI reply is queued');

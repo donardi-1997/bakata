@@ -619,8 +619,8 @@ final class Store
     // ---------- chats taken from the phone ----------
 
     /**
-     * Someone wrote from the phone: until the chat is returned to the AI, automations do not act on it. What was already
-     * scheduled stays marked (order notices included), and what was queued and not yet sent is cancelled.
+     * Someone wrote from the phone: until the chat is returned to the AI, automations do not act on it. AI and automation
+     * sends not yet sent are cancelled, except notices about an order (order and shipping runs).
      */
     public function holdForPhone(array $conversation): void
     {
@@ -628,11 +628,7 @@ final class Store
         // Never expires: only returning the chat to the AI (setMode) removes it.
         $this->db->insert('counters', ['k' => $key, 'n' => 1, 'expires_at' => PHP_INT_MAX], true);
         $contact = (int) $conversation['contact_id'];
-        foreach ($this->db->all('SELECT id,context FROM ' . $this->t('workflow_runs') . ' WHERE contact_id=? AND status IN (?,?,?)',
-            [$contact, 'queued', 'running', 'waiting']) as $run) {
-            $this->db->update('workflow_runs', ['context' => self::json(['phone_held' => true] + self::decode($run['context']))], ['id' => (int) $run['id']]);
-        }
-        $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET status=?, error=?, updated_at=? WHERE contact_id=? AND source IN (?,?) AND status IN (?,?)',
+        $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET status=?, error=?, updated_at=? WHERE contact_id=? AND (source=? OR (source=? AND order_id IS NULL)) AND status IN (?,?)',
             ['cancelled', 'phone_took_chat', $this->now(), $contact, 'agent', 'workflow', 'queued', 'retry']);
     }
 
