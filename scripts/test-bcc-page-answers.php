@@ -41,6 +41,17 @@ namespace {
         81=>new PageProduct(81,'Tapete para gato',30000,'<h3>¿Hace ruido?</h3><h3>¿Resbala?</h3><p>No resbala en baldosa.</p>'),
         82=>new PageProduct(82,'Cama para gato',50000,'<p>Cama acolchada.</p><h3>¿Tiene garantía?</h3><p>No, se vende tal cual.</p><h3>¿Hace ruido?</h3><p>No suena nada.</p>'),
         83=>new PageProduct(83,'Rascador para gato',40000,'<p>Rascador de cartón.</p><p>No tiene garantía.</p><h3>¿Hace ruido?</h3><p>No suena nada.</p>'),
+        // WA-16 corrections: one page for each way to speak of a warranty.
+        90=>new PageProduct(90,'Cepillo para gato',20000,'<p>Cepillo suave.</p><p>La garantía queda excluida.</p>'),
+        91=>new PageProduct(91,'Collar para gato',20000,'<p>Collar ajustable.</p><p>Se vende sin garantía.</p>'),
+        92=>new PageProduct(92,'Juguete para gato',20000,'<p>Juguete de cuerda.</p><h3>¿Tiene garantía?</h3><p>La tienda la excluye.</p>'),
+        93=>new PageProduct(93,'Arenero para gato',20000,'<p>Arenero cerrado.</p><h3>Garantía</h3><p>No, se vende tal cual.</p>'),
+        94=>new PageProduct(94,'Plato para gato',20000,'<p>Plato hondo.</p><p><strong>¿Tiene garantía?</strong></p><p><strong>No, se vende tal cual</strong></p>'),
+        95=>new PageProduct(95,'Bebedero para gato',20000,'<p>Garantía de 3 meses.</p>'),
+        96=>new PageProduct(96,'Ventilador de mesa',20000,'<p>No hace ruido y cuenta con garantía.</p>'),
+        97=>new PageProduct(97,'Licuadora de mesa',20000,'<p>Cuenta con garantía y no hace ruido.</p>'),
+        98=>new PageProduct(98,'Lampara de mesa',20000,'<h3>¿Hace ruido?</h3><h3>Modo de uso</h3><p>Enchufar y listo.</p>'),
+        99=>new PageProduct(99,'Reloj de mesa',20000,'<h3>¿Hace ruido?</h3><p><strong>Modo de uso</strong></p><p>Poner la hora.</p>'),
         41=>new PageProduct(41,'Comedero automático para aves',99900,'<p>Dispensador de semillas.</p>','89900'),
     ];
     final class PageShop implements Shop
@@ -141,6 +152,28 @@ namespace {
         if(str_contains($q,'garant'))at(str_contains($text,$warranty),$label);
         if(str_contains($q,'ruido'))at(str_contains($text,'No suena nada.'),$label);
     }
+
+    // Only a page that clearly states the warranty or its term is quoted about it.
+    foreach([90=>'el cepillo',91=>'el collar',92=>'el juguete',93=>'el arenero',94=>'el plato'] as $id=>$it)foreach(['tiene garantia?','me interesa','mas informacion','sirve para exteriores?','que caracteristicas tiene?'] as $q){
+        $text=chat([$id,80],'precio de '.$it,$q);$label="S6 $id «{$q}»: ".$text;
+        at(preg_match('/excluid|excluye|sin garant|tal cual/iu',$text)!==1,$label);
+        if(str_contains($q,'garant'))at(str_contains($text,$warranty),$label);
+    }
+    check('S6 term',[[['precio del bebedero','tiene garantia?'],['Garantía de 3 meses.',$warranty],[]]],[95]);
+    check('S6 other clause',[[['precio del ventilador','hace ruido?'],['No hace ruido y cuenta con garantía.'],[]]],[96]);
+    check('S6 other clause after',[[['precio de la licuadora','hace ruido?'],['Cuenta con garantía y no hace ruido.'],[]]],[97]);
+
+    // A question of the page with no answer before another heading has none.
+    foreach([98=>'la lampara',99=>'el reloj'] as $id=>$it)
+        check("S3 next heading $id",[[["precio de $it",'hace ruido?'],['Eso te lo confirma una persona del equipo.'],['Modo de uso','Enchufar','Poner la hora']]],[$id]);
+
+    // A recommendation and another question in one message: both are answered.
+    check('S2 and a question',[
+        [["¿Qué me recomendás para un gato?\n¿Hace ruido la fuente?"],[...$fountain,$noise],[]],
+        [['¿Qué me recomendás para un gato? ¿Hace ruido la fuente?'],[...$fountain,$noise],[]],
+        [["¿Qué me recomendás para un gato?\n¿La tienen disponible?"],[...$fountain,'Sí, tenemos'],[]],
+        [["¿Qué me recomendás para un gato?\n¿Hay stock?"],[...$fountain,'Sí, tenemos'],[]],
+    ]);
 
     echo "BCC page answers: OK\n";
 }

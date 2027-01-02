@@ -342,23 +342,56 @@ final class Sales
             $all=preg_split('/(?<=[.!?;])\s+/u',$part,-1,PREG_SPLIT_NO_EMPTY);
             $hide=false;
             foreach($all as $i=>$x){
-                // A page that denies the warranty is never quoted, in its own sentence or as the answer under its question or heading: a person answers it.
-                $asks=self::isQuestion($x);
-                if($asks||preg_match('/^garant[a-z]*$/',Words::plain($x))===1){
-                    $hide=false;if(self::ofWarranty($x))for($j=$i+1;isset($all[$j])&&!self::isQuestion($all[$j]);$j++)$hide=$hide||self::denies($all[$j]);
+                // Only what clearly states the warranty or its term is quoted about it: anything else is answered by a person.
+                $asks=self::isQuestion($x);$plain=Words::plain($x);
+                if($asks||preg_match('/^(?:[a-z]+ (?:y |e |de )?(?:la )?)?garantias?(?: (?:y|e) [a-z]+)?$/',$plain)===1){
+                    $hide=false;
+                    if(self::ofWarranty($x)){
+                        $bare=$asks&&Meaning::has($plain,'^(?:(?:este|el|la) [a-z]+ )?(?:tiene|cuenta con|viene con|incluye|trae|hay|manejan?|ofrecen) (?:una )?garantia$');
+                        $twisted=$asks&&Meaning::has($plain,self::EXCLUDES.'|\b(?:no|sin)\b');
+                        for($j=$i+1;isset($all[$j])&&!self::isQuestion($all[$j]);$j++)$hide=$hide||$twisted||!self::answersWarranty($all[$j],$bare);
+                    }
                     if($hide)$out[]=['?',[]]; // the bare mark still ends what is shown of the page
                 }
-                if($hide||(self::ofWarranty($x)&&self::denies($x)))continue;
+                if($hide||(!$asks&&!self::quotable($x)))continue;
                 if(!$asks){$out[]=[$x,[$x]];continue;}
-                $says=[];for($j=$i+1;isset($all[$j])&&!self::isQuestion($all[$j]);$j++)if(!self::ofWarranty($all[$j])||!self::denies($all[$j]))$says[]=$all[$j];
+                $says=[];for($j=$i+1;isset($all[$j])&&!self::isQuestion($all[$j]);$j++)if(self::ofWarranty($x)||self::quotable($all[$j]))$says[]=$all[$j];
                 $out[]=[$x,$says];
             }
         }
         return $out;
     }
 
+    private const TERM='(?:\d+|un|una|dos|tres|cuatro|cinco|seis|doce|treinta|noventa) (?:dias?|mes(?:es)?|anos?|semanas?)';
+    private const TAIL='(?: (?:del? fabricante|de fabrica|(?:por|contra) defectos(?: de (?:fabrica|fabricacion))?|directa|con nosotros|con la tienda))*';
+    private const EXCLUDES='\b(?:exclu\w*|pierde\w*|perd(?:er|era|ida)\w*|anul\w*|venc\w*|cubre\w*|aplica\w*|valid\w*)';
+
     private static function ofWarranty(string $sentence): bool { return Meaning::has(Words::plain($sentence),'\bgarant'); }
-    private static function denies(string $sentence): bool { return Meaning::has(Words::plain($sentence),'\b(?:no|sin|ni|nunca|ningun[a-z]*|tal cual)\b'); }
+
+    /** A plain clause that says there is a warranty, or how long it lasts, and nothing else. */
+    private static function states(string $clause): bool
+    {
+        $term=self::TERM;
+        return Meaning::has($clause,'^(?:si )?(?:(?:(?:este|el|la) [a-z]+ )?(?:tambien )?(?:tiene|cuenta con|incluye|viene con|trae|ofrecemos|damos) (?:una? )?(?:'.$term.' de )?garantia(?: (?:de|por) '.$term.')?'
+            .'|(?:con )?(?:'.$term.' de garantia|(?:la |una )?garantia(?: es)?(?: de| por)? '.$term.'))'.self::TAIL.'$');
+    }
+
+    /** A sentence of the page: whatever it says about the warranty is clearly positive. Another fact in it does not count against it. */
+    private static function quotable(string $sentence): bool
+    {
+        if(!self::ofWarranty($sentence))return true;
+        if(Meaning::has(Words::plain($sentence),self::EXCLUDES))return false;
+        foreach(preg_split('/,?\s+(?:y|e|pero|aunque)\s+(?=(?:no|cuenta|tiene|incluye|viene|trae|ofrecemos|damos|es|hace|se|la garant)\b)/iu',$sentence)?:[$sentence] as $clause)
+            if(self::ofWarranty($clause)&&!self::states(Words::plain($clause)))return false;
+        return true;
+    }
+
+    /** A sentence under a question or heading about the warranty. "Sí" counts only when the question was whether there is one. */
+    private static function answersWarranty(string $sentence,bool $bare): bool
+    {
+        $plain=Words::plain($sentence);
+        return self::states($plain)||Meaning::has($plain,'^(?:si )?(?:es )?(?:de |por )?'.self::TERM.self::TAIL.'$')||($bare&&Meaning::has($plain,'^(?:si|claro)(?: claro| senor)?$'));
+    }
 
     private static function isQuestion(string $sentence): bool { return preg_match('/\?["\'»)\s]*$/u',$sentence)===1; }
 

@@ -113,13 +113,19 @@ final class WooShop implements Shop
     private function page(object $p,int $letters=900): string
     {
         // A list or a new line ends a sentence, also without a full stop: "Peso: 2 kg", "Medidas: 20 x 30 cm".
-        $lines=preg_split('/\R+/u',self::text((string)preg_replace('#<(?:br|/p|/li|/h[1-6]|/div|/tr|/td|/ul|/ol)\b[^>]*>#i',"\n",$p->get_short_description()."\n".$p->get_description()),true))?:[];
+        // A heading, or a line that is all bold and has no end mark, is marked: it answers nothing.
+        $html=(string)preg_replace(['#<h[1-6]\b[^>]*>#i','#<p\b[^>]*>\s*<(strong|b)\b[^>]*>(?=[^<]*[^<.!?:;,…\s]\s*</\1>\s*</p>)#iu'],["\n\x01","\n\x02"],$p->get_short_description()."\n".$p->get_description());
+        $lines=preg_split('/\R+/u',self::text((string)preg_replace('#<(?:br|/p|/li|/h[1-6]|/div|/tr|/td|/ul|/ol)\b[^>]*>#i',"\n",$html),true))?:[];
         if($p->has_weight())$lines[]='Peso: '.self::text(wc_format_weight($p->get_weight()));
         if($p->has_dimensions())$lines[]='Dimensiones: '.self::text(wc_format_dimensions($p->get_dimensions(false)));
         foreach($p->get_attributes() as $a)if($a instanceof \WC_Product_Attribute&&$a->get_visible()&&!$a->get_variation())$lines[]=self::text(wc_attribute_label($a->get_name(),$p)).': '.self::text($p->get_attribute($a->get_name()));
-        // A new line stays only where the answer to a question of the page ends: "¿Hace ruido?" and what follows it.
+        // A new line stays only where the answer to a question of the page ends: "¿Hace ruido?" and what follows it, or a heading.
+        // Under a question about the warranty a bold line is its answer, not a heading.
         $out='';$gap='';$heading=false;
+        $before='';
         foreach(array_unique(array_filter(array_map('trim',$lines))) as $line){
+            $title=$line[0]==="\x01"||($line[0]==="\x02"&&stripos($before,'garant')===false);$line=trim($line,"\x01\x02 ");if($line==='')continue;$before=$line;
+            if($title&&$out!=='')$gap="\n";
             $out.=($out===''?'':$gap).$line.(preg_match('/[.!?:;,…]$/u',$line)===1?'':'.');
             $asks=str_ends_with($line,'?');$gap=!$asks&&($heading||str_contains($line,'?'))?"\n":' ';$heading=$asks;
         }
