@@ -56,7 +56,13 @@ final class Assistant implements AgentProvider
 
         if(!$typed&&!$this->sales->knows($text))return $this->say($this->unseen($type));
         $topics=$yes&&($asked(Sales::CLOSE)||$asked(Sales::FITS)||$asked(Sales::WHICH)||$asked(Sales::WHICH_ONE))?['buy']:Meaning::topics($text);
-        [$parts,$question]=$this->sales->about($text,$topics,$past,(string)($context['ad']??''),str_contains($input,'?'),$asked(Sales::OFFER));
+        $ad=(string)($context['ad']??'');$asking=str_contains($input,'?');$apart=$this->apart($input);
+        [$parts,$question]=$this->sales->about($apart[0]??$text,$apart===null?$topics:Meaning::topics($apart[0]),$past,$ad,$asking,$asked(Sales::OFFER));
+        if($apart!==null){
+            // The other question is about the product that was just recommended, unless it names another.
+            [$more,$next]=$this->sales->about($apart[1],Meaning::topics($apart[1]),[['shop'=>true,'text'=>implode("\n",$parts),'at'=>$this->store->clock->now()],...$past],$ad,$asking,false);
+            $parts=[...$parts,...$more];$question=$question===Sales::OFFER?$question:$next;
+        }
         // What the operator wrote answers its own subject, or everything when it is about something else, like a city.
         $left=$written===''?$topics:($covers===[]?[]:array_diff($topics,$covers));
         [$rules,$unsure]=$this->general($text,str_contains(implode('',$parts),'Medios de pago: ')?array_diff($left,['payment']):$left);$parts=array_values(array_unique(array_filter([...$parts,$written,...$rules])));
@@ -66,6 +72,18 @@ final class Assistant implements AgentProvider
 
     /** @return array{text:string,tool:?string,handoff:string} */
     private function say(string $text,?string $tool=null): array { return ['text'=>$text,'tool'=>$tool,'handoff'=>'']; }
+    /** A request for a recommendation and another question about a product, in one message; null when it is not both. @return array{0:string,1:string}|null */
+    private function apart(string $input): ?array
+    {
+        $pick=$rest=[];
+        foreach(preg_split('/\R+|(?<=[?!.])\s+|(?=¿)/u',$input,-1,PREG_SPLIT_NO_EMPTY)?:[] as $part){
+            $said=$this->sales->read($part);if($said==='')continue;
+            if(!Meaning::has($said,Meaning::PICK)&&str_contains($part,'?')&&array_diff(Meaning::topics($said),Meaning::GENERAL)!==[])$rest[]=$said;else $pick[]=$said;
+        }
+        $pick=implode(' ',$pick);
+        return $rest!==[]&&Meaning::has($pick,Meaning::PICK)&&$this->sales->knows($pick)?[$pick,implode(' ',$rest)]:null;
+    }
+
     private function greets(string $text): bool { return Meaning::has($text,'^(?:hola|holi|buen|buenas|buenos|hey|saludos|hi|hello|que mas|que tal)\b'); }
     private function talked(array $past): bool { foreach($past as $m)if($m['shop'])return true;return false; }
 

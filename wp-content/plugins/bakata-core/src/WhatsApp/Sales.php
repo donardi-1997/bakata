@@ -44,7 +44,10 @@ final class Sales
         if($ids===[]&&count($before)>1&&($n=$this->ordinal($text,count($before)))!==null)$ids=[$before[$n]];
         $listed=count($before)>1&&array_intersect($before,$ids)!==[];if($listed)$ids=array_values(array_intersect($before,$ids));
         $about=count($before)===1?$this->shop->product($before[0]):null;
-        if($about!==null&&!Meaning::has($text,'\balgo (?:para|de)\b|\botr[oa]s? (?:cosa|producto|articulo)|\b(?:que|algo) mas\b')&&!$asks('cheap','catalogue')){
+        // "¿Qué me recomiendas para un gato?" asks for a product, not for what the page of the one in the chat says.
+        $pick=$ids!==[]&&Meaning::has($text,Meaning::PICK)&&!Meaning::has($text,'\btallas?\b|\btamanos?\b|\bcomo\b|\blava|\blimpi');
+        if($pick)$topics=array_values(array_diff($topics,['details','info','stock']));
+        if($about!==null&&!$pick&&!Meaning::has($text,'\balgo (?:para|de)\b|\botr[oa]s? (?:cosa|producto|articulo)|\b(?:que|algo) mas\b')&&!$asks('cheap','catalogue')){
             // While they talk about one product, another one has to be called by its name: "¿le entra agua?" is not about the water fountain.
             $ids=$this->renamed($text,$about,$ids);$thing=$ids===[]?$this->thing($text):'';
             if($thing!==''&&in_array(Words::root($thing),$this->unread($about,$text),true))return [['No encontré '.$thing.' en la ficha de *'.$about['name'].'* ni en los productos de la tienda.'],self::OFFER];
@@ -75,7 +78,7 @@ final class Sales
             return [[$sale===[]?'Por ahora no hay promociones publicadas. Los precios de la tienda son los vigentes.':"Estas son las ofertas publicadas:\n".$this->list($sale)],''];
         }
         if($ids===[]&&$ad!==''&&$before===[]){$ids=$this->find($this->read($ad),false)[0];if($ids!==[])$topics[]='info';}
-        $follow=$ids===[]||$ids===$before;
+        $follow=!$pick&&($ids===[]||$ids===$before);
         if($ids===[]){
             $mine=['colours','sizes','price','stock','photos','details','measure','part','buy','dear',...($before!==[]?['info']:[])];
             if($about===null&&$unknown!==[]&&$sought&&!$others&&!$option&&$asks('stock','price','buy'))return [[$this->notSold([])],''];
@@ -194,23 +197,25 @@ final class Sales
 
         if($some&&$stock!==null&&$n>$stock)$lines[]='No alcanzan para '.$n.': '.($stock===1?'queda 1 unidad.':'quedan '.$stock.' unidades.');
         elseif($some&&$stock!==null&&(($stock<=3&&$asks('stock','buy')&&($p['variants']===[]||$want!==[]))||Meaning::has($text,'\bcuant[oa]s? .{0,12}(?:queda|hay|tiene)')))$lines[]=$stock===1?'Queda 1 unidad.':($stock<=10?'Quedan '.$stock.' unidades.':'Hay más de 10 unidades.');
-        elseif($some&&$n>1&&$p['min']===$p['max'])$lines[]=$n.' unidades: '.CatalogResponder::money($p['min']*$n).', sin contar el envío.';
+        elseif($some&&$n>1&&$p['min']===$p['max'])$lines[]=$n.' unidades: '.$this->price(['min'=>$p['min']*$n,'max'=>$p['min']*$n,'before'=>0,'prepaid'=>($p['prepaid']??0)*$n,'cod'=>$p['cod']??false]).', sin contar el envío.';
         if($asks('dear')&&!str_contains(implode('',$lines),'no puedo aplicar'))$lines[]='No puedo aplicar descuentos que no estén en la tienda.';
         if($other){
             $size=$this->options($p,array_diff_key($p['variants'][0]['options']??[],['Talla'=>1,'Tamaño'=>1,'Medida'=>1]),false);$page=implode(' ',array_unique(array_filter([$this->sentences($p,Meaning::SIZE),$this->detail($p,$text)])));
             $lines[]=$size===''&&$page!==''?'Solo manejamos las medidas publicadas: '.$page:'Solo manejamos las medidas publicadas.'.$size.($page!==''?' '.$page:'');$doubt=true;
         }
         if($part){$lines[]='En la tienda no aparece por separado.';$doubt=true;}
-        $excerpt=mb_strimwidth($p['text'],0,240,'…');
-        if($asks('info')&&$p['text']!==''&&!$other)$lines[]=$excerpt;
+        // The page as shown ends before its first question: a question is never an answer.
+        $intro=[];foreach($this->pageOf($p) as [$x]){if(self::isQuestion($x))break;$intro[]=$x;}
+        $excerpt=mb_strimwidth(implode(' ',$intro),0,240,'…');
+        if($asks('info')&&$excerpt!==''&&!$other)$lines[]=$excerpt;
         elseif(!$other&&!$part&&!$picture&&($asks('details')||Meaning::has($text,'\bgarant'))){
-            $detail=$this->detail($p,$text);$known=$detail===''&&Words::content($text)!==[]&&array_diff(Words::content($text),Words::content(Words::plain($p['name'])))===[]&&!Meaning::has($text,'\bmedidas?\b|\bmaterial|\bpes[ao]\b|\bcaracteristic|\bincluye\b|\btrae\b');
+            $detail=$this->detail($p,$text,$open);$known=$detail===''&&!$open&&Words::content($text)!==[]&&array_diff(Words::content($text),Words::content(Words::plain($p['name'])))===[]&&!Meaning::has($text,'\bmedidas?\b|\bmaterial|\bpes[ao]\b|\bcaracteristic|\bincluye\b|\btrae\b');
             $doubt=$detail===''&&!$known&&!$asks(...Meaning::GENERAL);
-            $told=$detail!=='';$doubt=$doubt||($told&&$unread!==[]);if($told||$doubt)$lines[]=$told?'La ficha dice: '.$detail:($p['text']!==''?'Esto dice la ficha: '.$excerpt:'La ficha no trae ese dato.');
+            $told=$detail!=='';$doubt=$doubt||($told&&$unread!==[])||$open;if($told||$doubt)$lines[]=$told?'La ficha dice: '.$detail:($open?'Eso te lo confirma una persona del equipo.':($excerpt!==''?'Esto dice la ficha: '.$excerpt:'La ficha no trae ese dato.'));
             elseif($known&&$lines===[])$lines[]=$name.': '.$cost.'.'.($excerpt!==''?"\n".$excerpt:''); // its own name says it
         }
         // A question that was not understood to its last word gets what the page says and a person, never a yes.
-        elseif(($follow||$asks('buy'))&&$unread!==[]&&!$other&&!$part&&!$picture&&$none===[]){$doubt=true;if($p['text']!=='')$lines[]='Esto dice la ficha: '.$excerpt;}
+        elseif(($follow||$asks('buy'))&&$unread!==[]&&!$other&&!$part&&!$picture&&$none===[]){$doubt=true;if($excerpt!=='')$lines[]='Esto dice la ficha: '.$excerpt;}
         if($asks('sizes')&&Meaning::has($text,'\b(?:cual|que) (?:talla|tamano) (?:me|le|seria|sirve|necesit|recom)|\brecomiend')){$doubt=true;$lines[]='La ficha no dice cuál talla conviene.';}
         if($picture)$lines[]='No puedo ver a cuál foto te refieres.'.$this->options($p,[],true);
         if(($asks('photos')||($now!==[]&&Meaning::has($text,'\b(?:cual|como) (?:es|se ve) (?:el|la|ese|esa) (?:color|tono|diseno|modelo|estampado|referencia)\b')))&&$p['url']!=='')$lines[]='Las fotos están en su página: '.$p['url'];
@@ -307,6 +312,8 @@ final class Sales
     private function price(array $p): string
     {
         $was=$p['before']>$p['min']?' (antes '.CatalogResponder::money($p['before']).')':'';
+        // Two prices of a product: each one goes with its way to pay.
+        if(($p['prepaid']??0)>0)return CatalogResponder::money($p['prepaid']).' pagando por anticipado'.($p['cod']?' o '.CatalogResponder::money($p['min']).' contra entrega':'').($was);
         return $p['min']===$p['max']?CatalogResponder::money($p['min']).($was!==''?' en oferta'.$was:''):'desde '.CatalogResponder::money($p['min']).$was.' hasta '.CatalogResponder::money($p['max']);
     }
 
@@ -316,22 +323,81 @@ final class Sales
         return $out===[]?'':" Te puede servir:\n".$this->list($out);
     }
 
-    /** The sentences of its page that speak about what was asked, or ''. */
-    private function detail(?array $p,string $text): string
+    /** The sentences of its page that speak about what was asked, or ''. $open: it asks something there that it does not answer. */
+    private function detail(?array $p,string $text,?bool &$open=null): string
     {
+        $open=false;
         if($p===null||$p['text']==='')return '';
         $asked=Words::content($text);$own=Words::content(Words::plain($p['name']));$left=array_diff($asked,$own);$looks=array_values(array_filter(Meaning::FEATURES,static fn(string $said):bool=>Meaning::has($text,$said),ARRAY_FILTER_USE_KEY));
         if(Meaning::has($text,'\bgarant'))$looks[]='\bgarant';$out=[];$match=fn(array $words,string $sentence):bool=>array_filter(Words::content(Words::plain($sentence)),static fn(string $word):bool=>array_filter($words,static fn(string $a):bool=>Words::likeness($a,$word)>=.95||(strlen($a)>=4&&str_starts_with($word,substr($a,0,max(4,strlen($a)-2)))))!==[])!==[];
-        foreach($this->pageOf($p) as $sentence)if(($looks!==[]&&Meaning::has(Words::plain($sentence),implode('|',$looks)))||$match($looks!==[]||$left!==[]?$left:$asked,$sentence))$out[$sentence]=1;
+        foreach($this->pageOf($p) as [$sentence,$says])if(($looks!==[]&&Meaning::has(Words::plain($sentence),implode('|',$looks)))||$match($looks!==[]||$left!==[]?$left:$asked,$sentence)){$open=$open||$says===[];foreach($says as $x)$out[$x]=1;}
         return $out===[]?'':mb_strimwidth(implode(' ',array_slice(array_keys($out),0,3)),0,280,'…');
     }
 
-    /** @return list<string> */
-    private function pageOf(array $p): array { return preg_split('/(?<=[.!?;])\s+/u',$p['text'],-1,PREG_SPLIT_NO_EMPTY); }
+    /** Each sentence of its page with what is told when it matches: itself, or what follows a question until the next one. @return list<array{0:string,1:list<string>}> */
+    private function pageOf(array $p): array
+    {
+        $out=[];
+        foreach(explode("\n",$p['text']) as $part){
+            $all=preg_split('/(?<=[.!?;])\s+/u',$part,-1,PREG_SPLIT_NO_EMPTY);
+            $hide=false;
+            foreach($all as $i=>$x){
+                // Only what clearly states the warranty or its term is quoted about it: anything else is answered by a person.
+                $asks=self::isQuestion($x);$plain=Words::plain($x);
+                if($asks||preg_match('/^(?:[a-z]+ (?:y |e |de )?(?:la )?)?garantias?(?: (?:y|e) [a-z]+)?$/',$plain)===1){
+                    $hide=false;
+                    if(self::ofWarranty($x)){
+                        $bare=$asks&&Meaning::has($plain,'^(?:(?:este|el|la) [a-z]+ )?(?:tiene|cuenta con|viene con|incluye|trae|hay|manejan?|ofrecen) (?:una )?garantia$');
+                        $twisted=$asks&&Meaning::has($plain,self::EXCLUDES.'|\b(?:no|sin)\b');
+                        for($j=$i+1;isset($all[$j])&&!self::isQuestion($all[$j]);$j++)$hide=$hide||$twisted||!self::answersWarranty($all[$j],$bare);
+                    }
+                    if($hide)$out[]=['?',[]]; // the bare mark still ends what is shown of the page
+                }
+                if($hide||(!$asks&&!self::quotable($x)))continue;
+                if(!$asks){$out[]=[$x,[$x]];continue;}
+                $says=[];for($j=$i+1;isset($all[$j])&&!self::isQuestion($all[$j]);$j++)if(self::ofWarranty($x)||self::quotable($all[$j]))$says[]=$all[$j];
+                $out[]=[$x,$says];
+            }
+        }
+        return $out;
+    }
 
-    /** Sentences of the page that match, as they are written. */
+    private const TERM='(?:\d+|un|una|dos|tres|cuatro|cinco|seis|doce|treinta|noventa) (?:dias?|mes(?:es)?|anos?|semanas?)';
+    private const TAIL='(?: (?:del? fabricante|de fabrica|(?:por|contra) defectos(?: de (?:fabrica|fabricacion))?|directa|con nosotros|con la tienda))*';
+    private const EXCLUDES='\b(?:exclu\w*|pierde\w*|perd(?:er|era|ida)\w*|anul\w*|venc\w*|cubre\w*|aplica\w*|valid\w*)';
+
+    private static function ofWarranty(string $sentence): bool { return Meaning::has(Words::plain($sentence),'\bgarant'); }
+
+    /** A plain clause that says there is a warranty, or how long it lasts, and nothing else. */
+    private static function states(string $clause): bool
+    {
+        $term=self::TERM;
+        return Meaning::has($clause,'^(?:si )?(?:(?:(?:este|el|la) [a-z]+ )?(?:tambien )?(?:tiene|cuenta con|incluye|viene con|trae|ofrecemos|damos) (?:una? )?(?:'.$term.' de )?garantia(?: (?:de|por) '.$term.')?'
+            .'|(?:con )?(?:'.$term.' de garantia|(?:la |una )?garantia(?: es)?(?: de| por)? '.$term.'))'.self::TAIL.'$');
+    }
+
+    /** A sentence of the page: whatever it says about the warranty is clearly positive. Another fact in it does not count against it. */
+    private static function quotable(string $sentence): bool
+    {
+        if(!self::ofWarranty($sentence))return true;
+        if(Meaning::has(Words::plain($sentence),self::EXCLUDES))return false;
+        foreach(preg_split('/,?\s+(?:y|e|pero|aunque)\s+(?=(?:no|cuenta|tiene|incluye|viene|trae|ofrecemos|damos|es|hace|se|la garant)\b)/iu',$sentence)?:[$sentence] as $clause)
+            if(self::ofWarranty($clause)&&!self::states(Words::plain($clause)))return false;
+        return true;
+    }
+
+    /** A sentence under a question or heading about the warranty. "Sí" counts only when the question was whether there is one. */
+    private static function answersWarranty(string $sentence,bool $bare): bool
+    {
+        $plain=Words::plain($sentence);
+        return self::states($plain)||Meaning::has($plain,'^(?:si )?(?:es )?(?:de |por )?'.self::TERM.self::TAIL.'$')||($bare&&Meaning::has($plain,'^(?:si|claro)(?: claro| senor)?$'));
+    }
+
+    private static function isQuestion(string $sentence): bool { return preg_match('/\?["\'»)\s]*$/u',$sentence)===1; }
+
+    /** Sentences of the page that match, as they are written; never its questions. */
     private function sentences(array $p,string $rx): string
-    { return mb_strimwidth(implode(' ',array_slice(array_values(array_filter($this->pageOf($p),static fn(string $x):bool=>Meaning::has(Words::plain($x),$rx))),0,3)),0,280,'…'); }
+    { return mb_strimwidth(implode(' ',array_slice(array_column(array_filter($this->pageOf($p),static fn(array $x):bool=>!self::isQuestion($x[0])&&Meaning::has(Words::plain($x[0]),$rx)),0),0,3)),0,280,'…'); }
 
     /** How many units they want: "quiero 2", "3 regaderas", "dos blancas"; never "6.5 kilos" or "a los 5 días". Null when they do not say; 0 when it is not clear or they want several of each: "2 rojas y 1 negra". */
     private function quantity(string $text,array $p): ?int

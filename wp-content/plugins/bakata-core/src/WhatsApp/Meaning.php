@@ -42,6 +42,8 @@ final class Meaning
         '\bagua\b|\blluvia|\bmoja|\bimpermeable'=>'\bimpermeable|\bantifluido|\bal agua\b','\bbateria|\bpilas?\b|\brecarg|\bcarga'=>'\bbateria|\brecarg|\bpilas?\b','\benchuf|\bcable|\busb\b|\bvoltaje|\badaptador|\bcorriente|\btoma\b'=>'\benchuf|\bcable|\busb\b|\bvolt'];
     /** "La de la foto", "la primera de la segunda fila": the assistant sees no pictures. */
     public const PICTURE='\bfila\b|\b(?:de|en|como) la (?:foto|imagen)\b|\bizquierda\b|\bderecha\b|\bla que (?:sale|aparece|se ve|muestran)|\b(?:primera|segunda|tercera|ultima) (?:foto|imagen)';
+    /** They ask which product to take: "qué me recomiendas para un gato". */
+    public const PICK='\b(?:que|cual(?:es)?) (?:[a-z]+ ){0,3}(?:recomi?end|aconsej|sug(?:ier|er|ir))|\b(?:recomi?end|aconsej|sug(?:ier|er|ir))[a-z]*\b.{0,20}\bpara (?:un|una|mi|mis|el|la)\b';
     /** Topics that do not speak about one product. */
     public const GENERAL=['payment','shipping','returns','hours','place','trust','invoice'];
 

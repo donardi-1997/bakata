@@ -2,12 +2,14 @@
 declare(strict_types=1);
 namespace Bakata\Core\WhatsApp;
 
+use Bakata\Core\Payments\{PrepaidPrice,PrepaidPriceCart};
+
 /** What the assistant may know about the shop: only what is published and for sale. Money in minor units. */
 interface Shop
 {
     /** Everything for sale, newest first, to be found by its words. Price and stock here may be some minutes old: product() has the ones to tell. @return list<array{id:int,name:string,group:string,text:string,min:int,sale:bool,in_stock:bool}> */
     public function index(): array;
-    /** @return ?array{id:int,name:string,group:string,url:string,min:int,max:int,before:int,in_stock:bool,stock:?int,text:string,variants:list<array{id:int,options:array<string,string>,price:int,in_stock:bool,stock:?int}>} */
+    /** @return ?array{id:int,name:string,group:string,url:string,min:int,max:int,before:int,prepaid?:int,cod?:bool,in_stock:bool,stock:?int,text:string,variants:list<array{id:int,options:array<string,string>,price:int,in_stock:bool,stock:?int}>} */
     public function product(int $id): ?array;
     /** @return array{name:string,url:string,payments:list<string>,on_delivery:bool} */
     public function about(): array;
@@ -45,8 +47,17 @@ final class WooShop implements Shop
         $variants=array_values(array_filter($variants,static fn(array $v):bool=>$v['price']>0));
         $own=$this->offer($p);$prices=$variants===[]?[$own['price']]:array_column($variants,'price');$cheapest=$variants===[]?$own:$variants[array_search(min($prices),$prices,true)];$url=(string)$p->get_permalink();
         return ['id'=>$id,'name'=>self::text($p->get_name()),'group'=>$this->group($id),'url'=>str_starts_with($url,'https://')?$url:'','min'=>min($prices),'max'=>max($prices),
-            'before'=>$cheapest['before'],
+            'before'=>$cheapest['before'],...$this->prepaid($p),
             'in_stock'=>$variants===[]?$own['in_stock']:in_array(true,array_column($variants,'in_stock'),true),'stock'=>$variants===[]?$own['stock']:null,'text'=>$this->page($p,4000),'variants'=>$variants];
+    }
+
+    /** The price for who pays in advance, by the rule the cart applies and only while that way to pay is on; cod says whether the other one is. @return array{prepaid?:int,cod?:bool} */
+    private function prepaid(object $p): array
+    {
+        if(!class_exists(PrepaidPrice::class)||!$p->is_type('simple'))return [];
+        $offer=PrepaidPrice::offer(PrepaidPrice::pesos($p->get_price()),PrepaidPrice::stored($p->get_meta(PrepaidPrice::META,true)));
+        if($offer===null||PrepaidPriceCart::gatewayForKind('prepaid')===null)return [];
+        return ['prepaid'=>(int)round((float)wc_get_price_to_display($p,['price'=>(float)$offer['prepaid']])*100),'cod'=>PrepaidPriceCart::gatewayForKind('cod')!==null];
     }
 
     /** The price of its page, and the previous one while it is on sale. A sale on backorder has no number to tell. @return array{price:int,before:int,in_stock:bool,stock:?int} */
@@ -102,11 +113,22 @@ final class WooShop implements Shop
     private function page(object $p,int $letters=900): string
     {
         // A list or a new line ends a sentence, also without a full stop: "Peso: 2 kg", "Medidas: 20 x 30 cm".
-        $lines=preg_split('/\R+/u',self::text((string)preg_replace('#<(?:br|/p|/li|/h[1-6]|/div|/tr|/td|/ul|/ol)\b[^>]*>#i',"\n",$p->get_short_description()."\n".$p->get_description()),true))?:[];
+        // A heading, or a line that is all bold and has no end mark, is marked: it answers nothing.
+        $html=(string)preg_replace(['#<h[1-6]\b[^>]*>#i','#<p\b[^>]*>\s*<(strong|b)\b[^>]*>(?=[^<]*[^<.!?:;,…\s]\s*</\1>\s*</p>)#iu'],["\n\x01","\n\x02"],$p->get_short_description()."\n".$p->get_description());
+        $lines=preg_split('/\R+/u',self::text((string)preg_replace('#<(?:br|/p|/li|/h[1-6]|/div|/tr|/td|/ul|/ol)\b[^>]*>#i',"\n",$html),true))?:[];
         if($p->has_weight())$lines[]='Peso: '.self::text(wc_format_weight($p->get_weight()));
         if($p->has_dimensions())$lines[]='Dimensiones: '.self::text(wc_format_dimensions($p->get_dimensions(false)));
         foreach($p->get_attributes() as $a)if($a instanceof \WC_Product_Attribute&&$a->get_visible()&&!$a->get_variation())$lines[]=self::text(wc_attribute_label($a->get_name(),$p)).': '.self::text($p->get_attribute($a->get_name()));
-        $out='';foreach(array_unique(array_filter(array_map('trim',$lines))) as $line)$out.=($out===''?'':' ').$line.(preg_match('/[.!?:;,…]$/u',$line)===1?'':'.');
+        // A new line stays only where the answer to a question of the page ends: "¿Hace ruido?" and what follows it, or a heading.
+        // Under a question about the warranty a bold line is its answer, not a heading.
+        $out='';$gap='';$heading=false;
+        $before='';
+        foreach(array_unique(array_filter(array_map('trim',$lines))) as $line){
+            $title=$line[0]==="\x01"||($line[0]==="\x02"&&stripos($before,'garant')===false);$line=trim($line,"\x01\x02 ");if($line==='')continue;$before=$line;
+            if($title&&$out!=='')$gap="\n";
+            $out.=($out===''?'':$gap).$line.(preg_match('/[.!?:;,…]$/u',$line)===1?'':'.');
+            $asks=str_ends_with($line,'?');$gap=!$asks&&($heading||str_contains($line,'?'))?"\n":' ';$heading=$asks;
+        }
         return trim(mb_substr($out,0,$letters));
     }
     private static function text(mixed $html,bool $lines=false): string { return trim((string)preg_replace($lines?'/[^\S\n]+/u':'/\s+/u',' ',html_entity_decode(wp_strip_all_tags((string)$html,!$lines),ENT_QUOTES,'UTF-8'))); }
