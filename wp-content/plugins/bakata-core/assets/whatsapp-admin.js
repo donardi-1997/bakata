@@ -46,7 +46,7 @@
     counter.classList.toggle('is-over', area.value.length >= max);
   }
 
-  /** With a file the text is its caption and may be empty. Says what was picked and stops what the server would refuse. */
+  /** With a file the text is its caption and may be empty. Shows what was picked and stops what the server would refuse. */
   function attach() {
     const form = composer();
     const input = form && $('input[type="file"]', form);
@@ -58,17 +58,31 @@
     let problem = '';
     if (file) {
       const mb = (bytes) => (Math.floor(bytes / 104857.6) / 10).toLocaleString('es-CO') + ' MB';
+      const size = file.size < 1048576 ? Math.max(1, Math.round(file.size / 1024)).toLocaleString('es-CO') + ' KB' : mb(file.size);
       const limits = input.dataset;
       const max = Number(limits.maxVideo); // the browser's type is only a hint: format and per-type limits are the server's
       const server = Number(limits.maxServer);
       if (server && file.size > server) problem = 'Supera lo que el servidor acepta hoy (' + mb(server) + ').';
       else if (file.size > max) problem = 'Supera el límite de ' + mb(max) + '.';
-      line.textContent = file.name + ' · ' + mb(file.size) + (problem ? '. ' + problem : '');
-    }
-    line.hidden = !file;
+      const text = file.name + ' · ' + size + (problem ? '. ' + problem : '');
+      if (line.textContent !== text) line.textContent = text; // typing must not announce it again
+    } else line.textContent = '';
+    thumbnail($('[data-wa-thumb]', form), file);
+    $('[data-wa-preview]', form).hidden = !file;
     line.classList.toggle('is-over', problem !== '');
-    input.setCustomValidity(problem);
-    area.setCustomValidity(file && [...area.value.trim()].length > Number(input.dataset.maxCaption) ? 'El texto que acompaña un archivo no puede pasar de 1.024 caracteres.' : '');
+    // Reported on the message field: the file field is tucked inside the attach menu.
+    const long = file && [...area.value.trim()].length > Number(input.dataset.maxCaption);
+    area.setCustomValidity(problem || (long ? 'El texto que acompaña un archivo no puede pasar de 1.024 caracteres.' : ''));
+  }
+
+  function thumbnail(image, file) {
+    if (image.file === file) return;
+    image.file = file;
+    if (image.src) URL.revokeObjectURL(image.src);
+    const picture = Boolean(file && file.type.startsWith('image/'));
+    if (picture) image.src = URL.createObjectURL(file);
+    else image.removeAttribute('src');
+    image.hidden = !picture;
   }
 
   function write(text) {
@@ -405,6 +419,7 @@
     const button = event.target.closest('button');
     if (!button) return;
     if (button.dataset.waInsert !== undefined) { write(button.dataset.waInsert); button.closest('details').open = false; }
+    else if ('waDrop' in button.dataset) { const input = $('input[type="file"]', composer()); input.value = ''; attach(); $('[data-wa-plus] > summary').focus(); say('Archivo quitado.'); }
     else if (button.dataset.waDraft !== undefined) useDraft(button.dataset.waDraft);
     else if ('waJump' in button.dataset) { const list = thread(); list.scrollTop = list.scrollHeight; button.hidden = true; markRead(); }
     else if ('waAdd' in button.dataset) addRow();
@@ -435,12 +450,19 @@
     else if (event.target.closest('[data-wa-faq], [data-wa-templates], .bk-wa-settings')) dirty = true;
   });
 
+  app.addEventListener('change', (event) => {
+    if (!event.target.matches('[data-wa-composer] input[type="file"]')) return;
+    attach();
+    event.target.closest('details').open = false;
+    $('textarea', composer()).focus();
+  });
+
   app.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && event.target.closest('[data-wa-composer]')) {
       event.preventDefault();
       event.target.form.requestSubmit();
     } else if (event.key === 'Escape') {
-      const open = event.target.closest('.bk-wa-quick[open], .bk-wa-filters[open]');
+      const open = event.target.closest('.bk-wa-plus[open], .bk-wa-quick[open], .bk-wa-filters[open]');
       if (open) { open.open = false; open.querySelector('summary').focus(); }
       else if (location.hash === '#wa-contact') { location.hash = 'wa-chat'; $('.bk-wa-info')?.focus(); }
     }

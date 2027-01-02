@@ -9,6 +9,8 @@ use Bakata\Core\Intelligence\AdminCharts;
  */
 final class AdminViews
 {
+    /** Delivery states WhatsApp shows as ticks alone; every other state stays in words. */
+    private const TICKS=['sent','delivered','read'];
     /** view => [label, icon] */
     public const TABS=['bandeja'=>['Chats','inbox'],'automatizaciones'=>['Automatizaciones','bolt'],'campanas'=>['Campañas','megaphone'],'respuestas'=>['Respuestas frecuentes','book'],
         'plantillas'=>['Plantillas','template'],'estado'=>['Estado y conexión','plug'],'ajustes'=>['Ajustes','gear']];
@@ -57,6 +59,12 @@ final class AdminViews
         return $out.'</nav>';
     }
 
+    /** The shared Intelligence page header, with the WhatsApp sections as its tabs. */
+    public static function shell(string $view,string $status,array $badges): string
+    {
+        return AdminCharts::header('WhatsApp','Atiende a tus clientes, supervisa la IA y automatiza lo repetitivo.',$status,self::tabs($view,$badges));
+    }
+
     // ---------------------------------------------------------------- Chats
 
     /** @param array{segment:string,status:string,mode:string,tag:string,q:string,n:int,desde:string} $filters */
@@ -74,7 +82,7 @@ final class AdminViews
 
     private static function filters(array $f,array $counts): string
     {
-        $advanced=count(array_filter([$f['mode'],$f['status'],$f['tag']]));$out='<form method="get" action="'.esc_url(admin_url('admin.php')).'" class="bk-wa-search" role="search"><input type="hidden" name="page" value="'.esc_attr(Admin::SLUG).'"/>'
+        $advanced=count(array_filter([$f['mode'],$f['status'],$f['tag']]));$out='<form method="get" action="'.esc_url(admin_url('admin.php')).'" class="bk-wa-search" role="search"><input type="hidden" name="page" value="'.esc_attr(Admin::SLUG).'"/><h2 class="bk-wa-search__title">Chats</h2>'
             .($f['segment']!==''?'<input type="hidden" name="segment" value="'.esc_attr($f['segment']).'"/>':'')
             .'<div class="bk-wa-search__box">'.self::icon('search').'<label class="screen-reader-text" for="wa-q">Buscar chats por nombre, mensaje, etiqueta o últimos 4 dígitos</label>'
             .'<input id="wa-q" type="search" name="q" value="'.esc_attr($f['q']).'" maxlength="80" placeholder="Buscar chats"/></div>'
@@ -123,6 +131,11 @@ final class AdminViews
             $who=$message['direction']==='in'?'':($message['author']==='human'?'Equipo: ':Presenter::author($message).': ');
             $text=(string)$message['body']!==''?(string)$message['body']:Presenter::media((string)$message['type']);
         }
+        $tick='';
+        if($message!==null&&$message['direction']!=='in'&&in_array($state=(string)($message['delivery']['state']??''),self::TICKS,true)){
+            $delivery=Presenter::delivery($message['delivery'],true);
+            $tick='<span class="bk-wa-tick is-'.esc_attr($state).'">'.self::icon($delivery['icon']).'<span class="screen-reader-text">'.esc_html($delivery['label']).': </span></span>';
+        }
         $chips='';
         if($row['waiting'])$chips.='<span class="bk-wa-chip is-waiting'.($window['open']&&$window['tone']==='warning'?' is-urgent':'').'">'.self::icon('clock').'Por responder'.($window['open']?' · '.esc_html(Presenter::duration($window['left'])):' · venció').'</span>';
         elseif(($message['delivery']['state']??'')!==''&&in_array($message['delivery']['state'],['blocked','failed','ambiguous'],true))$chips.='<span class="bk-wa-chip is-error">'.self::icon('alert').'No llegó</span>';
@@ -135,7 +148,7 @@ final class AdminViews
         return '<a class="bk-bcc-thread'.($unread>0?' is-unread':'').'" data-id="'.$id.'" href="'.esc_url(self::url(['conversation_id'=>$id]+$filters)).'"'.($id===$chatId?' aria-current="page"':'').'>'
             .self::avatar((string)$row['name'],(string)$row['mode']).'<span class="bk-wa-row"><span class="bk-wa-row__top"><strong>'.esc_html($name).'</strong>'
             .'<time datetime="'.esc_attr(gmdate('c',(int)$row['last_message_at'])).'">'.esc_html($p->listTime((int)$row['last_message_at'])).'</time></span>'
-            .'<span class="bk-wa-row__text"><span class="bk-wa-row__preview">'.($who!==''?'<span class="bk-wa-row__who">'.esc_html($who).'</span>':'').esc_html(mb_substr((string)preg_replace('/\s+/u',' ',$text),0,140)).'</span>'
+            .'<span class="bk-wa-row__text"><span class="bk-wa-row__preview">'.$tick.($who!==''?'<span class="bk-wa-row__who">'.esc_html($who).'</span>':'').esc_html(mb_substr((string)preg_replace('/\s+/u',' ',$text),0,140)).'</span>'
             .($unread>0?'<b class="bk-wa-unread">'.($unread>99?'99+':$unread).'<span class="screen-reader-text"> sin leer</span></b>':'').'</span><span class="bk-wa-row__meta">'.$chips.'</span></span></a>';
     }
 
@@ -164,20 +177,20 @@ final class AdminViews
         $p=Presenter::fromConfig($config,$store->clock->now());$operators=self::operators();$name=(string)$contact['name']!==''?(string)$contact['name']:'Cliente '.Presenter::identity($contact);
         $mode=(string)$conversation['mode'];$state=Admin::modePresentation($mode);$open=$conversation['status']==='open';$back=['wa_filters'=>http_build_query($filters)];
         $keeper=match($mode){'human'=>(int)$conversation['assigned_to']===0&&($why=(new Inbox($store))->waitsFor($id))!==''?'Espera a una persona: '.$why:'Lo atiende: '.($operators[(int)$conversation['assigned_to']]??'sin asignar'),'ai'=>Admin::aiAnswers($config)?'Lo atiende la IA':'Nadie lo atiende: la IA solo prepara borradores','paused'=>'Chat pausado: nadie responde',default=>$state['description']};
-        $act=static fn(string $target,string $label,string $class,string $icon):string=>self::form('mode',['conversation_id'=>$id,'mode'=>$target]+$back).self::button($label,$class,$icon).'</form>';
+        $act=static fn(string $target,string $label,string $class,string $icon):string=>self::form('mode',['conversation_id'=>$id,'mode'=>$target]+$back).self::button($label,$class,$icon,' title="'.esc_attr($label).'"').'</form>';
         $actions='';
         if($open){
             if($mode!=='human')$actions.=$act('human','Tomar chat','button button-primary','person');
             if($mode!=='ai')$actions.=$act('ai','Devolver a la IA','button','spark');
             if($mode!=='paused')$actions.=$act('paused','Pausar','button','pause');
-            $actions.=self::form('close',['conversation_id'=>$id]+$back,'',' data-wa-confirm="¿Cerrar este chat? Si el cliente vuelve a escribir, se abre uno nuevo."').self::button('Cerrar chat','button','check').'</form>';
+            $actions.=self::form('close',['conversation_id'=>$id]+$back,'',' data-wa-confirm="¿Cerrar este chat? Si el cliente vuelve a escribir, se abre uno nuevo."').self::button('Cerrar chat','button','check',' title="Cerrar chat"').'</form>';
         }
         $thread=(new Inbox($store))->thread($id,Inbox::PAGE,$before);$window=$p->window((int)$contact['last_inbound_at']?:null);
         $messages=self::messages($thread,$p,$config->liveSendAllowed(),$id,$filters,$before!==null);
         $ids=array_column($thread['messages'],'id');
         return '<section class="bk-wa-chat bk-bcc-detail" id="wa-chat" tabindex="-1" aria-label="Chat con '.esc_attr($name).'" data-wa-chat data-mode="'.esc_attr($mode).'" data-window="'.($open&&$window['open']?'open':'closed').'" data-unread="'.(int)$conversation['unread'].'" data-last="'.(int)($ids===[]?0:max($ids)).'" data-thread-sig="'.md5($messages).'"'.($before!==null?' data-history':'').'>'
             .'<header class="bk-wa-chat__head"><a class="bk-wa-back" href="'.esc_url(self::url($filters)).'">'.self::icon('back').'<span>Chats</span></a>'.self::avatar((string)$contact['name'],$mode)
-            .'<div class="bk-wa-chat__who"><h2>'.esc_html($name).'</h2><p>'.esc_html(((string)$contact['name']!==''?Presenter::identity($contact).' · ':'').$keeper).'</p></div><div class="bk-wa-actions">'.$actions.'<a class="button bk-wa-info" href="#wa-contact">'.self::icon('person').'<span>Datos del cliente</span></a></div></header>'
+            .'<div class="bk-wa-chat__who"><h2>'.esc_html($name).'</h2><p>'.esc_html(((string)$contact['name']!==''?Presenter::identity($contact).' · ':'').$keeper).'</p></div><div class="bk-wa-actions">'.$actions.'<a class="button bk-wa-info" href="#wa-contact" title="Datos del cliente">'.self::icon('person').'<span>Datos del cliente</span></a></div></header>'
             .Admin::notice(['reply_sent','reply_invalid','reply_not_in_human_mode','reply_closed','reply_outside_service_window','reply_gone','reply_file_too_big','reply_image_too_large','reply_video_too_large','reply_unsupported_type','reply_damaged_file','reply_empty_file','reply_caption_too_long','reply_caption_invalid','reply_upload_partial','reply_upload_failed','reply_no_space','reply_storage_failed','taken','released','paused','closed','tagged','tag_invalid','assigned','assign_invalid','released_drafts'])
             .'<div class="bk-bcc-history" role="log" aria-label="Historial de mensajes" tabindex="0" data-wa-thread>'.$messages.($before!==null?'<p class="bk-wa-older" data-wa-recent><a class="button" href="'.esc_url(self::url(['conversation_id'=>$id]+$filters)).'">Volver a los mensajes recientes</a></p>':'').'</div><button type="button" class="bk-wa-jump button" data-wa-jump hidden>'.self::icon('back').'<span>Mensajes nuevos</span></button>'
             .'<div class="bk-wa-foot"><p class="bk-wa-window is-'.esc_attr($open?$window['tone']:'muted').'" data-wa-window>'.self::icon($window['open']&&$open?'clock':'alert').'<span>'.esc_html($open?$window['text']:'Este chat está cerrado. Si el cliente vuelve a escribir, se abre uno nuevo.').'</span></p>'
@@ -203,11 +216,17 @@ final class AdminViews
             $out.='<article class="bk-bcc-message bk-bcc-message--'.($in?'in':'out').' is-'.$kind.($draft?' is-draft':'').($previous===$kind.($draft?'d':'')?' is-next':'').'" data-id="'.(int)$message['id'].'">'
                 .'<p class="bk-wa-message__who'.($in?' screen-reader-text':'').'">'.($draft?self::icon('spark'):'').esc_html($draft?'Borrador de la IA · no enviado':$author).'</p>'.$body
                 .'<p class="bk-wa-message__foot"><time datetime="'.esc_attr(gmdate('c',$at)).'">'.esc_html($p->time($at)).'</time>'
-                .($delivery!==null&&!$draft?'<span class="bk-wa-state is-'.esc_attr($delivery['tone']).'">'.self::icon($delivery['icon']).esc_html($delivery['label'].($delivery['detail']!==''?': '.$delivery['detail']:'')).'</span>':'').'</p>'
+                .($delivery!==null&&!$draft?self::state($delivery,(string)($message['delivery']['state']??'')):'').'</p>'
                 .($draft&&!$history?'<button type="button" class="button button-small bk-wa-js" data-wa-draft="'.esc_attr((string)$message['body']).'">Usar como respuesta</button>':'').'</article>';
             $previous=$kind.($draft?'d':'');
         }
         return $out;
+    }
+
+    private static function state(array $delivery,string $state): string
+    {
+        $words=esc_html($delivery['label'].($delivery['detail']!==''?': '.$delivery['detail']:''));$tick=in_array($state,self::TICKS,true);
+        return '<span class="bk-wa-state is-'.esc_attr($delivery['tone']).($tick?' is-tick" title="'.esc_attr($delivery['label']):'').'">'.self::icon($delivery['icon']).($tick?'<span class="screen-reader-text">'.$words.'</span>':$words).'</span>';
     }
 
     /** A file of the chat, received or sent: shown, played or downloaded from the local copy, or why it cannot be. */
@@ -244,13 +263,19 @@ final class AdminViews
         $form=self::form('reply',['conversation_id'=>$id,'submission_id'=>bin2hex(random_bytes(16)),'last_seen'=>$lastSeen,'wa_filters'=>http_build_query($filters)],'bk-wa-composer bk-reply-form',' enctype="multipart/form-data" data-wa-composer');
         return preg_replace('/ action="[^"]*"/',' action="'.esc_url($address).'"',$form,1)
             .($live?'':'<p class="bk-wa-window is-warning">'.self::icon('alert').'<span>El envío real está apagado: lo que escribas queda en cola y el cliente no lo recibe. <a href="'.esc_url(self::url(['view'=>'estado'])).'">Ver el estado</a></span></p>')
-            .'<label class="screen-reader-text" for="wa-body">Tu respuesta</label><textarea id="wa-body" name="body" rows="2" maxlength="'.Operator::MAX_TEXT.'" placeholder="Escribe tu respuesta"></textarea>'
+            .'<div class="bk-wa-preview" data-wa-preview hidden><img data-wa-thumb alt="" hidden/><small class="bk-wa-attach__picked" role="status" data-wa-picked></small>'
+            .'<button type="button" class="button" data-wa-drop>'.self::icon('x').'<span>Quitar</span></button></div>'
+            .'<div class="bk-wa-composer__bar">'
+            // A native disclosure: without JavaScript the file is still chosen here and sent with the form.
+            .'<details class="bk-wa-plus" data-wa-plus><summary aria-label="Adjuntar foto o video" title="Adjuntar foto o video">'.self::icon('plus').'</summary>'
             .'<div class="bk-wa-attach"><label for="wa-file">Foto o video (opcional)</label><input id="wa-file" type="file" name="attachment" accept="image/jpeg,image/png,video/mp4" aria-describedby="wa-file-help" data-max-image="'.Operator::MAX_IMAGE.'" data-max-video="'.Operator::MAX_VIDEO.'" data-max-server="'.$limit.'" data-max-caption="'.Operator::MAX_CAPTION.'"/>'
-            .'<small id="wa-file-help">JPG o PNG hasta 5 MB, o video MP4 hasta 16 MB (MOV y HEIC del iPhone no). Lo que escribas arriba va con el archivo, hasta 1.024 caracteres.</small>'
+            .'<small id="wa-file-help">JPG o PNG hasta 5 MB, o video MP4 hasta 16 MB (MOV y HEIC del iPhone no). El texto del mensaje va con el archivo, hasta 1.024 caracteres.</small>'
             .($limit>0?'<small class="bk-wa-attach__limit">El servidor hoy solo acepta archivos de hasta '.esc_html(Admin::megabytes($limit)).'.</small>':'')
-            .'<small class="bk-wa-attach__picked" role="status" data-wa-picked hidden></small></div>'
-            .'<div class="bk-wa-composer__bar">'.($quick!==''?'<details class="bk-wa-quick bk-wa-js" data-wa-quick><summary>'.self::icon('book').'<span>Respuestas frecuentes</span></summary><ul>'.$quick.'</ul></details>':'')
-            .'<span class="bk-wa-counter" data-wa-counter hidden></span><span class="bk-wa-keys bk-wa-js">Ctrl + Enter para enviar</span>'.self::button('Enviar','button button-primary','send').'</div></form>';
+            .'</div></details>'
+            .($quick!==''?'<details class="bk-wa-quick bk-wa-js" data-wa-quick><summary title="Respuestas frecuentes">'.self::icon('book').'<span class="screen-reader-text">Respuestas frecuentes</span></summary><ul>'.$quick.'</ul></details>':'')
+            .'<label class="screen-reader-text" for="wa-body">Tu respuesta</label><textarea id="wa-body" name="body" rows="1" maxlength="'.Operator::MAX_TEXT.'" placeholder="Escribe un mensaje"></textarea>'
+            .self::button('Enviar','button button-primary bk-wa-send','send',' title="Enviar"').'</div>'
+            .'<p class="bk-wa-composer__meta"><span class="bk-wa-counter" data-wa-counter hidden></span><span class="bk-wa-keys bk-wa-js">Ctrl + Enter para enviar</span></p></form>';
     }
 
     private static function contact(Store $store,Config $config,array $conversation,array $contact,Presenter $p,array $operators,string $name,array $back): string

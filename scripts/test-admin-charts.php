@@ -46,7 +46,25 @@ xml($flow);
 $k=C::kpis([['label'=>$evil,'value'=>'40','hint'=>'h','tone'=>'success']]);
 check(str_contains($k,'bk-kpi bk-tone-success') && !str_contains($k,'<script>'),'kpis');
 check(C::badge($evil,'error')==='<span class="bk-badge bk-tone-error">&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;x&quot;</span>','badge');
-check(str_contains(C::header('T',$evil),'<h1>T</h1>') && !str_contains(C::header('T',$evil),'<script>'),'header');
+check(str_contains(C::header('T',$evil),'<h1>T</h1>') && !str_contains(C::header('T',$evil),'<script>alert'),'header');
+// «Ocultar menú»: one shared button on every section, expanded by default, with the status kept outside the folded blocks.
+if (!function_exists('admin_url')) { function admin_url(string $p=''): string { return '/wp-admin/'.$p; } }
+$pill=C::badge('Automático no habilitado','muted');
+foreach (\Bakata\Core\Intelligence\AdminNavigation::pages() as $slug) {
+    $_GET['page']=$slug;$h=C::header('T','lead',$pill);
+    check(substr_count($h,'id="bk-menu-header"')===1 && substr_count($h,'id="bk-menu-modules"')===1,$slug.': folded blocks have ids');
+    check(substr_count($h,'<button type="button" class="bk-menu-toggle" data-bk-menu aria-expanded="true" aria-controls="bk-menu-header bk-menu-modules">')===1,$slug.': one button');
+    check(str_contains($h,'>Ocultar menú</span>') && str_contains($h,'>Mostrar menú</span>'),$slug.': both labels');
+    check(str_contains($h,'<div class="bk-menu-bar__status">'.$pill.'</div>') && substr_count($h,$pill)===2,$slug.': status copy');
+    $bar=substr($h,(int)strpos($h,'<div class="bk-menu-bar">'));
+    $hasTabs=count(\Bakata\Core\Intelligence\AdminNavigation::groups()[\Bakata\Core\Intelligence\AdminNavigation::group($slug)])>1;
+    check(str_contains($bar,'bk-workspace-tabs')===$hasTabs && !str_contains($bar,'id="bk-menu-modules"'),$slug.': module tabs stay with the button');
+}
+check(strpos($h,'<script>')===0 && str_contains($h,"getItem('bkwa:menu-collapsed')") && str_contains($h,'try{'),'remembered choice applied before paint');
+check(!str_contains(C::header('T','lead'),'bk-menu-bar__status'),'no empty status');
+$_GET['page']='unknown';
+check(str_contains(C::header('T','lead'),'aria-controls="bk-menu-header">'),'only existing ids are controlled');
+unset($_GET['page']);
 check(C::money(4590000)==='$45,9 mil' && C::money(120000000)==='$1,2 M' && C::money(90000)==='$900','money');
 
 // The registry is the shared source for header, home and stylesheet membership.

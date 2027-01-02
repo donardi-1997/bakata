@@ -13,7 +13,7 @@
 /* ---------- Editor: as tall as the window ---------- */
 .bk-bcc-app.has-editor { --wa-below: calc(var(--wa-top, calc(var(--wp-admin--admin-bar--height, 32px) + 10px)) + 12px); display: flex; flex-direction: column; height: calc(100vh - var(--wa-below)); height: calc(100dvh - var(--wa-below)); min-height: 36rem; margin-bottom: 0; }
 .bk-bcc-app.has-editor > * { flex: none; }
-.bk-bcc-app.has-editor > :is(.bk-intel__header, .bk-workspace-nav) { display: none; }
+.bk-bcc-app.has-editor > :is(.bk-intel__header, .bk-workspace-nav), .bk-bcc-app.has-editor .bk-menu-toggle { display: none; }
 .bk-bcc-app.has-editor > .bk-wf { flex: 1 1 0; min-height: 0; }
 #wpbody-content:has(.bk-bcc-app.has-editor) { padding-bottom: 0; }
 body:has(.bk-bcc-app.has-editor) #wpfooter { display: none; }

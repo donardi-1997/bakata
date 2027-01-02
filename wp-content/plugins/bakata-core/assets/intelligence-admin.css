@@ -429,3 +429,26 @@
 
 /* Keep the four analytics destinations clear of the WordPress toolbar. */
 .bk-intel :is(#bk-analytics-conversion,#bk-analytics-attribution,#bk-analytics-profit,#bk-analytics-measurement) { scroll-margin-top:5rem; }
+
+/* ---------- Folding the menu: header band and module navigation (AdminCharts::header) ---------- */
+/* Without the script the bar is not there at all: its tabs lay out as if they were not wrapped. */
+.bk-menu-bar { display: contents; }
+.bk-menu-bar__status, .bk-menu-toggle { display: none; }
+.bk-intel.has-bk-menu > .bk-menu-bar { display: flex; align-items: center; gap: .5rem; margin: .75rem 0 1.25rem; }
+.bk-intel.has-bk-menu > .bk-menu-bar:not(:has(nav)) { justify-content: flex-end; margin: -.5rem 0 .75rem; }
+.bk-intel.has-bk-menu > .bk-menu-bar > .bk-workspace-nav { flex: 1 1 0; min-width: 0; margin: 0; }
+.bk-intel.has-bk-menu .bk-menu-toggle { display: inline-flex; flex: none; align-items: center; gap: .35rem; min-height: 36px; margin-left: auto; padding: 0 .75rem; border: 1px solid #87968e; border-radius: 999px; background: var(--bk-surface); color: var(--bk-primary); font: inherit; font-size: .8125rem; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.bk-intel .bk-menu-toggle:hover { background: var(--bk-muted-soft); }
+.bk-intel .bk-menu-toggle:focus-visible { outline: 3px solid var(--bk-focus); outline-offset: 1px; }
+.bk-menu-toggle svg { width: 1.15em; height: 1.15em; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.bk-menu-toggle__show, .is-menu-collapsed .bk-menu-toggle__hide { display: none; }
+.is-menu-collapsed .bk-menu-toggle__show { display: inline; }
+.is-menu-collapsed .bk-menu-toggle svg { transform: rotate(180deg); }
+.bk-intel.is-menu-collapsed > :is(.bk-intel__header, .bk-workspace-nav) { display: none; }
+.bk-intel.is-menu-collapsed > .bk-menu-bar, .bk-intel.is-menu-collapsed > .bk-menu-bar:not(:has(nav)) { margin-top: .75rem; }
+.bk-intel.is-menu-collapsed .bk-menu-bar__status { display: block; flex: none; }
+@media (max-width: 782px) {
+  .bk-intel.has-bk-menu > .bk-menu-bar { flex-wrap: wrap; }
+  .bk-intel.has-bk-menu > .bk-menu-bar > .bk-workspace-nav { flex-basis: 100%; }
+  .bk-intel.has-bk-menu .bk-menu-toggle { min-height: 44px; }
+}

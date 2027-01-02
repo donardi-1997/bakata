@@ -216,16 +216,33 @@ final class AdminCharts
         return $html.'</ul></div></nav>';
     }
 
-    /** Page header band shared by all Intelligence pages. */
-    public static function header(string $title,string $lead,string $status=''): string
+    /**
+     * Page header band, module navigation and section tabs shared by all Intelligence pages. The first
+     * two can be folded away (intelligence-admin.js); the tabs row then carries a copy of the status.
+     * $sections replaces the module's own tabs for a page that brings its own. Print it directly inside .wrap.
+     */
+    public static function header(string $title,string $lead,string $status='',string $sections=''): string
     {
         $page=$_GET['page']??'';
         $nav=is_string($page) && function_exists('admin_url')
             ? self::navigation($page,static fn(string $slug):string=>admin_url('admin.php?page='.$slug),
                 function_exists('current_user_can')?static fn(string $cap):bool=>current_user_can($cap):null) : '';
-        return '<header class="bk-intel__header"><div><p class="bk-intel__eyebrow">Bakatá Intelligence</p><h1>'.self::e($title).'</h1>'
+        $tabsAt=strpos($nav,'<nav class="bk-workspace-nav bk-workspace-tabs"');
+        if ($tabsAt!==false) { if ($sections==='') $sections=substr($nav,$tabsAt); $nav=substr($nav,0,$tabsAt); }
+        $controls='bk-menu-header'.($nav!==''?' bk-menu-modules':'');
+        $nav=str_replace('<nav class="bk-workspace-nav"','<nav id="bk-menu-modules" class="bk-workspace-nav"',$nav);
+        // Runs before the page is painted, so nothing flashes or jumps. Undone if the menu script never starts.
+        return "<script>(()=>{const a=document.currentScript.parentElement;a.classList.add('has-bk-menu');"
+            ."try{if(localStorage.getItem('bkwa:menu-collapsed')==='1')a.classList.add('is-menu-collapsed')}catch{}"
+            ."document.addEventListener('DOMContentLoaded',()=>{if(!a.dataset.bkMenuReady)a.classList.remove('has-bk-menu','is-menu-collapsed')})})();</script>"
+            .'<header id="bk-menu-header" class="bk-intel__header"><div><p class="bk-intel__eyebrow">Bakatá Intelligence</p><h1>'.self::e($title).'</h1>'
             .'<p class="bk-intel__lead">'.self::e($lead).'</p></div>'.($status!==''?'<div class="bk-intel__status">'.$status.'</div>':'').'</header>'
             // WordPress moves admin notices after this marker instead of into the first <h1>.
-            .'<hr class="wp-header-end">'.$nav;
+            .'<hr class="wp-header-end">'.$nav
+            .'<div class="bk-menu-bar">'.$sections
+            .($status!==''?'<div class="bk-menu-bar__status">'.$status.'</div>':'')
+            .'<button type="button" class="bk-menu-toggle" data-bk-menu aria-expanded="true" aria-controls="'.$controls.'">'
+            .'<svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M5 12l5-5 5 5"/></svg>'
+            .'<span class="bk-menu-toggle__hide">Ocultar menú</span><span class="bk-menu-toggle__show">Mostrar menú</span></button></div>';
     }
 }

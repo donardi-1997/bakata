@@ -389,6 +389,6 @@ final class Admin
             $waiting=$issues=0;$status='';$body='<section class="bk-card" role="alert"><h2>No se pudieron cargar los chats</h2><p>La base de datos no respondió. No se perdió ningún mensaje. Recarga la página en un momento.</p></section>';
         }
         echo '<div class="wrap bk-intel bk-bcc-app is-'.esc_attr($view).($view==='bandeja'&&$chatId>0?' has-chat':'').($view==='automatizaciones'&&WorkflowAdmin::editing()&&str_contains($body,'data-wf ')?' has-editor':'').'" data-wa-app>'.AdminViews::sprite()
-            .AdminCharts::header('WhatsApp','Atiende a tus clientes, supervisa la IA y automatiza lo repetitivo.',$status).AdminViews::tabs($view,['bandeja'=>$waiting,'estado'=>$issues]).$body.'</div>';
+            .AdminViews::shell($view,$status,['bandeja'=>$waiting,'estado'=>$issues]).$body.'</div>';
     }
 }
