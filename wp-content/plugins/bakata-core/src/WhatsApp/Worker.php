@@ -54,6 +54,8 @@ final class Worker
             // What a customer's message starts keeps to the same turn as the rest of the pass.
             $this->workflows?->pace(fn():bool=>$this->clock->now()<$start+intdiv(self::BUDGET_SECONDS*3,4)&&$keepLease());
             $result['recovered']=$this->store->recover();
+            // A deletion interrupted after its commit still has its file to remove.
+            MediaLibrary::fromWordPress($this->store)->purgeRevoked();
             for($i=0;$i<$limit&&$this->clock->now()<$inboxDeadline;$i++){
                 if(!$keepLease()){$result['skipped_after']='lease_lost';return $result;}
                 $jobs=$this->store->claim('inbox',1);

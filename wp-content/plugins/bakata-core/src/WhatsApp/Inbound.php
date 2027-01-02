@@ -125,11 +125,18 @@ final class InboundProcessor
         if($this->sentMessage($wamid)!==null||$this->queued($wamid)!==null)return;
         $contact=$this->store->contact($event['bsuid']??null,$phone);$conversation=$this->store->conversation((int)$contact['id']);
         $type=(string)($event['type']??'unsupported');$text=(string)($event['text']??'');
-        $id=$this->store->addMessage($conversation,'out',$type,$text===''?null:$text,'phone',$wamid,$event['media']??null,null,'sent');
+        $media=$event['media']??null;
+        // Deleted before it got here: it shows as deleted, without its words or its file.
+        if($this->store->wasRevoked([$contact['bsuid'],$contact['phone_hash'],$event['bsuid']??null,$event['phone_hash']??null],$wamid)){
+            $type='revoked';$text='';$media=null;
+        }
+        $id=$this->store->addMessage($conversation,'out',$type,$text===''?null:$text,'phone',$wamid,$media,null,'sent');
         if($id===0)return;
-        $this->store->queueMedia($id,(int)$contact['id'],$type,$event['media']??null);
+        if($type==='revoked')$this->store->revokeMessage(['id'=>$id,'conversation_id'=>$conversation['id']]);
+        else $this->store->queueMedia($id,(int)$contact['id'],$type,$media);
         // A paused chat stays paused.
         if($conversation['mode']==='ai')$this->store->setMode((int)$conversation['id'],'human',null,'system:phone');
+        $this->store->holdForPhone($conversation);
     }
 
     /** A deletion or an edit made in the app. It may arrive before its original, so it is tried a few times. */
@@ -137,15 +144,30 @@ final class InboundProcessor
     {
         $found=false;
         $this->store->withInboxLock($job,function() use($event,&$found):void{
-            $message=$this->sentMessage((string)($event['original']??''));
-            if($message===null)return;
+            $original=(string)($event['original']??'');
+            $message=$this->sentMessage($original);
+            if($message===null){
+                if($event['kind']==='echo_revoke')$this->store->rememberRevoked([$event['bsuid']??null,$event['phone_hash']??null],$original);
+                return;
+            }
             $found=true;
-            // Files go before the commit: if the worker stops, the rows stay and the retry deletes again.
-            if($event['kind']==='echo_revoke')MediaLibrary::fromWordPress($this->store)->remove($this->store->revokeMessage($message));
+            // Only in the chat of the person the app names.
+            if(!$this->isRecipient((int)$message['contact_id'],$event))return;
+            if($event['kind']==='echo_revoke')$this->store->revokeMessage($message);
             else $this->store->editMessage($message,($event['text']??null)===null?null:(string)$event['text'],(int)($event['timestamp']??0));
         });
+        // After the commit: a delete that is rolled back keeps its file.
+        if($event['kind']==='echo_revoke')MediaLibrary::fromWordPress($this->store)->purgeRevoked();
         if(!$found&&(int)$job['attempts']<self::STATUS_MATCH_ATTEMPTS){$this->store->inboxFail($job,'echo_original_unmatched');return;}
         $this->store->inboxDone($job);
+    }
+
+    private function isRecipient(int $contactId,array $event): bool
+    {
+        $contact=$this->store->contactById($contactId);
+        if($contact===null)return false;
+        foreach(['bsuid','phone_hash'] as $id)if(($event[$id]??null)!==null&&$event[$id]===$contact[$id])return true;
+        return false;
     }
 
     /** The outgoing message with this WhatsApp id, whether it was written in the app or sent from Bakatá. */

@@ -536,6 +536,7 @@ final class Store
             throw new \InvalidArgumentException('Invalid conversation mode.');
         }
         $this->resetCounter('loop:' . $conversationId); // whoever changes it takes over from the loop guard
+        if ($mode === 'ai') { $this->resetCounter('phone:' . $conversationId); }
         $this->db->update('conversations', ['mode' => $mode, 'assigned_to' => $assignee, 'updated_at' => $this->now()], ['id' => $conversationId]);
         $this->audit($actor, 'conversation.mode', 'conversation', (string) $conversationId, ['mode' => $mode, 'assigned_to' => $assignee]);
     }
@@ -575,15 +576,73 @@ final class Store
             'created_at' => $now, 'updated_at' => $now], true);
     }
 
-    /** Forgets the content of a message deleted in the app. @return list<string> private files to remove before committing */
-    public function revokeMessage(array $message): array
+    /**
+     * Forgets the content of a message deleted in the app. Its file row stays as `revoked`: nothing serves or downloads
+     * it, and MediaLibrary::purgeRevoked removes the file, then the row, once this is committed.
+     */
+    public function revokeMessage(array $message): void
     {
         $id = (int) $message['id'];
-        $files = array_map('strval', array_column($this->db->all('SELECT file FROM ' . $this->t('media_files') . ' WHERE message_id=?', [$id]), 'file'));
-        $this->db->exec('DELETE FROM ' . $this->t('media_files') . ' WHERE message_id=?', [$id]);
+        $this->db->update('media_files', ['status' => 'revoked', 'updated_at' => $this->now()], ['message_id' => $id]);
         $this->db->update('messages', ['type' => 'revoked', 'body' => null, 'media' => null, 'updated_at' => $this->now()], ['id' => $id]);
         $this->repreview($message, 'Se eliminó este mensaje');
-        return $files;
+    }
+
+    /**
+     * Remembers a deletion whose original has not arrived: only a hash of each recipient identifier and the message id.
+     *
+     * @param list<?string> $recipients BSUID and/or phone hash
+     */
+    public function rememberRevoked(array $recipients, string $wamid): void
+    {
+        foreach (array_filter($recipients) as $recipient) {
+            $this->bump(self::revokedKey((string) $recipient, $wamid), MediaLibrary::MAX_AGE);
+        }
+    }
+
+    /** @param list<?string> $recipients */
+    public function wasRevoked(array $recipients, string $wamid): bool
+    {
+        foreach (array_filter($recipients) as $recipient) {
+            if ($this->counter(self::revokedKey((string) $recipient, $wamid)) > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static function revokedKey(string $recipient, string $wamid): string
+    {
+        return 'revoked:' . hash('sha256', $recipient . '|' . $wamid);
+    }
+
+    // ---------- chats taken from the phone ----------
+
+    private const PHONE_HOLD = 365 * 86400;
+
+    /**
+     * Someone wrote from the phone: until the chat is returned to the AI, automations do not act on it. What was already
+     * scheduled stays marked (order notices included), and what was queued and not yet sent is cancelled.
+     */
+    public function holdForPhone(array $conversation): void
+    {
+        $key = 'phone:' . (int) $conversation['id'];
+        $this->resetCounter($key);
+        $this->bump($key, self::PHONE_HOLD);
+        $contact = (int) $conversation['contact_id'];
+        foreach ($this->db->all('SELECT id,context FROM ' . $this->t('workflow_runs') . ' WHERE contact_id=? AND status IN (?,?,?)',
+            [$contact, 'queued', 'running', 'waiting']) as $run) {
+            $this->db->update('workflow_runs', ['context' => self::json(['phone_held' => true] + self::decode($run['context']))], ['id' => (int) $run['id']]);
+        }
+        $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET status=?, error=?, updated_at=? WHERE contact_id=? AND source IN (?,?) AND status IN (?,?)',
+            ['cancelled', 'phone_took_chat', $this->now(), $contact, 'agent', 'workflow', 'queued', 'retry']);
+    }
+
+    /** True while the open chat of the contact is held because of the phone. */
+    public function heldByPhone(int $contactId): bool
+    {
+        $open = $this->db->one('SELECT id FROM ' . $this->t('conversations') . ' WHERE open_key=?', [$contactId]);
+        return $open !== null && $this->counter('phone:' . (int) $open['id']) > 0;
     }
 
     /** New text or caption of a message edited in the app. A deleted message and an older edit change nothing. */

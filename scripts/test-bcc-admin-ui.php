@@ -57,6 +57,10 @@ ok(str_contains(AdminViews::chat($store,$cfg,99999,$none),'Este chat ya no exist
 // The header never says that the AI attends when all it does is prepare drafts.
 $store->setMode($id,'ai',null,'t');ok(str_contains(AdminViews::chat($store,$cfg,$id,$none),'la IA solo prepara borradores')&&!str_contains(AdminViews::chat($store,$cfg,$id,$none),'Lo atiende la IA'),'with automatic replies off the header says so');
 $store->setMode($id,'human',7,'t');$last=(int)$db->one('SELECT MAX(id) n FROM '.$db->table('messages').' WHERE conversation_id=?',[$id])['n'];ok(str_contains(AdminViews::chat($store,$cfg,$id,$none),'name="last_seen" value="'.$last.'"'),'the reply says which message was the last one on screen');
+// A message handed to the renderer without the newer keys raises nothing.
+$raised=[];set_error_handler(static function(int $n,string $m)use(&$raised):bool{$raised[]=$m;return true;});
+AdminViews::messages(['older'=>false,'messages'=>[['id'=>1,'direction'=>'out','author'=>'human','type'=>'text','body'=>'Hola','created_at'=>$now,'delivery'=>null]]],Bakata\Core\WhatsApp\Presenter::fromConfig($cfg,$now),true,1,$none);
+restore_error_handler();ok($raised===[],'no warning: '.implode(' | ',$raised));
 // Sent, delivered and read are ticks with their name for screen readers; anything else stays in words. The list shows the same ticks.
 $presenter=Bakata\Core\WhatsApp\Presenter::fromConfig($cfg,$now);
 $thread=static fn(string $state):string=>AdminViews::messages(['older'=>false,'messages'=>[['id'=>1,'direction'=>'out','author'=>'human','type'=>'text','body'=>'Hola','created_at'=>$now,'delivery'=>['state'=>$state,'error'=>null,'next_attempt_at'=>0]]]],$presenter,true,1,$none);

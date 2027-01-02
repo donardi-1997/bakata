@@ -28,17 +28,23 @@ final class Source implements MediaSource
     public function download(array $media): string{return 'foto';}
 }
 
-/** Stops the worker right after the commit that forgets the last file row. */
+/** Breaks the commit that deletes a message: before it (a rollback) or right after it (the worker stops). */
 final class Dies extends PDO
 {
-    public bool $armed=false;
-    public function commit(): bool{$done=parent::commit();if($this->armed&&!$this->query('SELECT COUNT(*) FROM wp_bcc_media_files')->fetchColumn()){$this->armed=false;throw new Error('worker stopped');}return $done;}
+    public string $armed='';
+    public function commit(): bool
+    {
+        if($this->armed===''||!$this->query("SELECT COUNT(*) FROM wp_bcc_messages WHERE type='revoked'")->fetchColumn())return parent::commit();
+        $when=$this->armed;$this->armed='';
+        if($when==='before')throw new RuntimeException('commit failed');
+        parent::commit();throw new Error('worker stopped');
+    }
 }
 
 const NOW=1700000000;
-$env=static function(?PDO $pdo=null):array{
+$env=static function(?PDO $pdo=null,array $options=[]):array{
     $db=$pdo?new PdoDb($pdo):PdoDb::memory();$clock=new FixedClock(NOW);
-    $config=new Config(['phone_number_id'=>'111222333'],static fn(string $n):?string=>['HASH_KEY'=>'k','APP_SECRET'=>'s','VERIFY_TOKEN'=>'v'][$n]??null);
+    $config=new Config($options+['phone_number_id'=>'111222333'],static fn(string $n):?string=>['HASH_KEY'=>'k','APP_SECRET'=>'s','VERIFY_TOKEN'=>'v'][$n]??null);
     (new Migrator($db))->migrate();$store=new Store($db,$clock,$config);$policy=new Policy($store,$config,$clock);
     $flows=new WorkflowStore($store);$engine=new WorkflowEngine($store,$policy,$config,$clock,new Notifier());$ai=new Ai();
     $inbound=new InboundProcessor($store,$config,$policy,new Agent($ai,$config,$store),null,new Satisfaction($store),$engine);
@@ -184,12 +190,99 @@ $id=$e['store']->addMessage($e['store']->conversationById(1),'out','text','panel
 $e['db']->update('outbox',['wamid'=>'wamid.panel'],['id'=>(int)$row['id']]);
 post($e,echoes(echoed('wamid.R4','revoke',['original_message_id'=>'wamid.panel'])));work($e);
 ok(str_contains(article($e,1,$id),'Se eliminó este mensaje'),'a Bakatá send deleted on the phone is shown as deleted');
-// The worker stops while deleting: the retry still leaves no private file behind.
-$pdo=new Dies('sqlite::memory:');$e=$env($pdo);
-post($e,echoes(echoed('wamid.I','image',['id'=>'7770001','mime_type'=>'image/jpeg'])));work($e);
-$library=MediaLibrary::fromWordPress($e['store']);$library->run(new Source());$file=rows($e,'media_files')[0]['file'];ok($library->has($file),'stored before the interrupted delete');
-$pdo->armed=true;post($e,echoes(echoed('wamid.R','revoke',['original_message_id'=>'wamid.I'])));$e['worker']->run(50);
-ok(!$pdo->armed,'the worker stopped after the row was forgotten');
+// ---------------------------------------------------------------- S5: the file goes only once the delete is committed
+$image=static function(?PDO $pdo=null)use($env):array{
+    $e=$env($pdo);post($e,echoes(echoed('wamid.I','image',['id'=>'7770001','mime_type'=>'image/jpeg','caption'=>'foto'])));work($e);
+    $library=MediaLibrary::fromWordPress($e['store']);$library->run(new Source());$file=rows($e,'media_files')[0]['file'];ok($library->has($file),'stored before the delete');
+    return [$e,$library,$file,(int)rows($e,'messages')[0]['id']];
+};
+$revoke=static fn():array=>echoes(echoed('wamid.R','revoke',['original_message_id'=>'wamid.I']));
+$pdo=new Dies('sqlite::memory:');[$e,$library,$file,$message]=$image($pdo);
+$pdo->armed='before';post($e,$revoke());$e['worker']->run(50);
+ok($pdo->armed===''&&rows($e,'messages')[0]['type']==='image'&&rows($e,'messages')[0]['body']==='foto','a rolled back delete keeps the message');
+ok(rows($e,'media_files')[0]['status']==='stored'&&$library->has($file)&&$library->response($message)!==null,'and its file');
 $e['clock']->advance(600);work($e);
-ok(!$library->has($file)&&rows($e,'media_files')===[]&&rows($e,'messages')[0]['type']==='revoked','the retry leaves the file removed');
+ok(rows($e,'messages')[0]['type']==='revoked'&&rows($e,'media_files')===[]&&!$library->has($file),'the retry deletes it');
+foreach(['the retried job','the media pass','the daily sweep','the next worker pass'] as $later){
+    $pdo=new Dies('sqlite::memory:');[$e,$library,$file,$message]=$image($pdo);
+    $pdo->armed='after';post($e,$revoke());$e['worker']->run(50);
+    ok($pdo->armed===''&&rows($e,'messages')[0]['type']==='revoked'&&$library->has($file)&&count(rows($e,'media_files'))===1,'interrupted after the commit: the cleanup is still recorded');
+    $source=new Source();
+    ok($library->response($message)===null&&$library->fetch($source)===null&&$source->asked===0,'meanwhile it is neither served nor downloaded');
+    ok((new Inbox($e['store']))->thread(1)['messages'][0]['media_status']!=='stored'&&str_contains(article($e,1,$message),'Se eliminó este mensaje')&&!str_contains(article($e,1,$message),'<img'),'nor shown');
+    if($later==='the retried job'){$e['clock']->advance(600);work($e);}
+    elseif($later==='the media pass')$library->run(null);
+    elseif($later==='the daily sweep')$library->sweep();
+    else{$e['db']->exec('DELETE FROM '.$e['db']->table('inbox'));work($e);}
+    ok(!$library->has($file)&&rows($e,'media_files')===[],"$later finishes the cleanup");
+}
+// Deleted while its download was travelling: nothing comes back.
+$e=$env();post($e,echoes(echoed('wamid.I','image',['id'=>'7770001','mime_type'=>'image/jpeg'])));work($e);
+$racing=new class(static function()use($e,$revoke):void{post($e,$revoke());work($e);}) implements MediaSource{
+    public function __construct(private Closure $meanwhile){}
+    public function media(string $mediaId): array{return (new Source())->media($mediaId);}
+    public function download(array $media): string{($this->meanwhile)();return 'foto';}
+};
+$library=MediaLibrary::fromWordPress($e['store']);$file=rows($e,'media_files')[0]['file'];$library->run($racing);$library->run(null);
+ok(!$library->has($file)&&rows($e,'media_files')===[],'a file deleted mid-download is not kept');
+
+// ---------------------------------------------------------------- S5: only in the chat of the recipient
+$e=$env();post($e,echoes(echoed('wamid.T','text',['body'=>'precio 10'])),echoes(echoed('wamid.B','text',['body'=>'para ana'],['to_user_id'=>'CO.ana'])),customer('wamid.C','hola','573004445566'));work($e);
+$before=[rows($e,'messages'),rows($e,'conversations'),rows($e,'contacts')];
+$change=static fn(string $id,string $of,array $to,string $type='revoke'):array=>echoes(echoed($id,$type,['original_message_id'=>$of]+($type==='edit'?['message'=>['type'=>'text','text'=>['body'=>'otro']]]:[]),$to));
+post($e,$change('wamid.1','wamid.T',['to'=>'573004445566']),$change('wamid.2','wamid.T',['to_user_id'=>'CO.ana'],'edit'),$change('wamid.3','wamid.B',['to'=>'573001112233']),$change('wamid.4','wamid.B',['to_user_id'=>'CO.eva'],'edit'));
+for($i=0;$i<4;$i++){work($e);$e['clock']->advance(600);}
+ok([rows($e,'messages'),rows($e,'conversations'),rows($e,'contacts')]===$before,'another recipient changes nothing');
+post($e,$change('wamid.5','wamid.T',['to'=>'573001112233']),$change('wamid.6','wamid.B',['to_user_id'=>'CO.ana'],'edit'));work($e);
+ok(rows($e,'messages')[0]['type']==='revoked'&&rows($e,'messages')[1]['body']==='otro','the right one does, by phone or BSUID');
+
+// ---------------------------------------------------------------- S5: the delete arrives long before its original
+$e=$env();post($e,echoes(echoed('wamid.R','revoke',['original_message_id'=>'wamid.L'])));
+for($i=0;$i<4;$i++){work($e);$e['clock']->advance(600);}
+ok(rows($e,'messages')===[]&&rows($e,'conversations')===[]&&rows($e,'contacts')===[]&&array_column(rows($e,'inbox'),'status')===['done'],'nothing is shown for an unknown original');
+post($e,echoes(echoed('wamid.L','image',['id'=>'7770001','mime_type'=>'image/jpeg','caption'=>'secreto'])));work($e);
+$m=rows($e,'messages');
+ok(count($m)===1&&$m[0]['type']==='revoked'&&$m[0]['body']===null&&$m[0]['media']===null&&rows($e,'media_files')===[],'the late original has no content and no download');
+ok(str_contains(article($e,1,(int)$m[0]['id']),'Se eliminó este mensaje')&&!str_contains(thread($e,1).listing($e),'secreto'),'it shows as deleted');
+post($e,echoes(echoed('wamid.R5','revoke',['original_message_id'=>'wamid.M'])),echoes(echoed('wamid.M','text',['body'=>'sigue'],['to'=>'573004445566'])));work($e);
+ok(rows($e,'messages')[1]['body']==='sigue','the marker is only for that recipient');
+
+// ---------------------------------------------------------------- S3: automations and queued AI replies after the phone took the chat
+$graph=static function(array $e,string $name,array ...$steps):void{
+    $nodes=[];$edges=[];
+    foreach($steps as $i=>[$type,$config]){$nodes[]=['id'=>'n'.($i+1),'type'=>$type,'x'=>1+200*$i,'y'=>1,'config'=>$config];if($i)$edges[]=['from'=>'n'.$i,'out'=>'main','to'=>'n'.($i+1)];}
+    $id=$e['flows']->save(null,$name,['version'=>1,'nodes'=>$nodes,'edges'=>$edges],'wp:1',1);ok($e['flows']->setActive($id,true,'wp:1')===[],"$name is active");
+};
+$wait=['logic.wait',['amount'=>10,'unit'=>'minutes']];
+$later=static function(array $e):void{$e['clock']->advance(900);work($e);work($e);};
+$closes=static function(array $e)use($graph,$wait):void{$graph($e,'cierre',['trigger.message',[]],$wait,['action.close',[]]);};
+$e=$env();$closes($e);post($e,customer('wamid.C1','hola'));work($e);
+post($e,echoes(echoed('wamid.E1','text',['body'=>'voy'])));$later($e);
+ok(rows($e,'conversations')[0]['status']==='open','a waiting automation does not close a chat the phone took');
+post($e,customer('wamid.C2','ok'));work($e);$later($e);
+ok(rows($e,'conversations')[0]['status']==='open','nor does a new one while it is held');
+$e['store']->setMode(1,'human',7,'wp:1');post($e,customer('wamid.C3','sigo'));work($e);$later($e);
+ok(rows($e,'conversations')[0]['status']==='open','taking it in the panel does not release it');
+$e['store']->setMode(1,'ai',null,'wp:1');post($e,customer('wamid.C4','listo'));work($e);$later($e);
+ok(rows($e,'conversations')[0]['status']==='closed','back with the AI, automations act again');
+$e=$env();$closes($e);post($e,customer('wamid.C1','hola'));work($e);$e['store']->setMode(1,'human',7,'wp:1');$later($e);
+ok(rows($e,'conversations')[0]['status']==='closed','a chat taken in the panel behaves as before');
+$e=$env();$graph($e,'modo',['trigger.message',[]],$wait,['action.mode',['mode'=>'ai']],['action.tag',['operation'=>'add','tag'=>'visto']]);
+post($e,customer('wamid.C1','hola'));work($e);post($e,echoes(echoed('wamid.E1','text',['body'=>'voy'])));$later($e);
+ok(rows($e,'conversations')[0]['mode']==='human'&&str_contains((string)rows($e,'contacts')[0]['tags'],'visto'),'the chat is not given back; steps outside it still happen');
+// Order notices: one already scheduled stays quiet, a later one still goes.
+$e=$env();$graph($e,'pedido',['trigger.order',['status'=>'processing']],$wait,['action.reply',['text'=>'Pedido {{pedido}}']]);
+post($e,customer('wamid.C1','hola'));work($e);$engine=new WorkflowEngine($e['store'],$e['policy'],$e['config'],$e['clock'],new Notifier());
+$engine->onOrder(1,1,'processing',1000);work($e);post($e,echoes(echoed('wamid.E1','text',['body'=>'voy'])));$later($e);
+ok(rows($e,'outbox')===[],'an order run scheduled before the echo does not write');
+$engine->onOrder(1,2,'processing',1000);work($e);$later($e);
+ok(array_column(rows($e,'outbox'),'status')===['queued'],'a later order still notifies');
+post($e,echoes(echoed('wamid.E2','text',['body'=>'otra'])));
+work($e);ok(array_column(rows($e,'outbox'),'status')===['cancelled'],'a notice still queued when the phone writes is not sent');
+// A queued AI reply.
+$e=$env(null,['auto_reply'=>true]);post($e,customer('wamid.C1','precio?'));work($e);
+ok(array_column(rows($e,'outbox'),'status')===['queued'],'the AI reply is queued');
+post($e,echoes(echoed('wamid.E1','text',['body'=>'voy'])));work($e);
+ok(array_column(rows($e,'outbox'),'status')===['cancelled']&&str_contains(thread($e,1),'Cancelado'),'and is not sent once the phone took the chat');
+
 echo "BCC echoes: OK\n";

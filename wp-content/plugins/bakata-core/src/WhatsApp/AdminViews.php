@@ -217,7 +217,7 @@ final class AdminViews
             $out.='<article class="bk-bcc-message bk-bcc-message--'.($in?'in':'out').' is-'.$kind.($draft?' is-draft':'').($previous===$kind.($draft?'d':'')?' is-next':'').'" data-id="'.(int)$message['id'].'">'
                 .'<p class="bk-wa-message__who'.($in?' screen-reader-text':'').'">'.($draft?self::icon('spark'):'').esc_html($draft?'Borrador de la IA · no enviado':$author).'</p>'.$body
                 .'<p class="bk-wa-message__foot"><time datetime="'.esc_attr(gmdate('c',$at)).'">'.esc_html($p->time($at)).'</time>'
-                .($message['edited']&&$message['type']!=='revoked'?'<span>Editado</span>':'')
+                .(!empty($message['edited'])&&$message['type']!=='revoked'?'<span>Editado</span>':'')
                 .($delivery!==null&&!$draft?self::state($delivery,(string)($message['delivery']['state']??'')):'').'</p>'
                 .($draft&&!$history?'<button type="button" class="button button-small bk-wa-js" data-wa-draft="'.esc_attr((string)$message['body']).'">Usar como respuesta</button>':'').'</article>';
             $previous=$kind.($draft?'d':'');

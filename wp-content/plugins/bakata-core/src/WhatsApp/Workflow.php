@@ -649,7 +649,7 @@ final class WorkflowEngine
         $stop=$workflow===null?'deleted':($workflow['status']!=='active'?'paused':($node===null?'step_removed':$this->settled($run)));
         if($stop!==null){$this->flows->finish($run,'cancelled',$stop);return ['cancelled',$run,null];}
         $context=Store::decode((string)$run['context']);unset($context['stop_on_reply'],$context['tries']);
-        $outcome=$this->execute($node,$run,$context,(int)$workflow['id']);
+        $outcome=$this->leftToThePhone($node,$run,$context)?['result'=>'person_attending']:$this->execute($node,$run,$context,(int)$workflow['id']);
         if(isset($outcome['fail'])||isset($outcome['stop'])){
             $status=isset($outcome['fail'])?'failed':'cancelled';$this->flows->finish($run,$status,$outcome['fail']??$outcome['stop']);
             return [$status,$run,null];
@@ -662,6 +662,18 @@ final class WorkflowEngine
         if($wait>0&&$node['config']['stop_on_reply'])$context['stop_on_reply']=true;
         if(!$this->flows->advance($run,['status'=>$status,'node'=>$next??$node['id'],'log'=>$log,'context'=>$context,'resume_at'=>$this->clock->now()+$wait]))throw new RunLost();
         return [$status,$run,$outcome['notice']??null];
+    }
+
+    /**
+     * A chat taken from the phone is not written to, closed or handed back by an automation; its other steps go on.
+     * Notices about an order that started afterwards still leave.
+     */
+    private function leftToThePhone(array $node,array $run,array $context): bool
+    {
+        $writes=in_array($node['type'],['action.reply','action.template'],true);
+        if(!$writes&&!in_array($node['type'],['action.close','action.mode'],true))return false;
+        if($writes&&($context['phone_held']??false)!==true&&preg_match('/:(order|shipping):/',(string)$run['event_key'])===1)return false;
+        return $this->store->heldByPhone((int)$run['contact_id']);
     }
 
     /** A run for a waiting customer looks again at every step: the reason why it has nothing left to do, if any. */
