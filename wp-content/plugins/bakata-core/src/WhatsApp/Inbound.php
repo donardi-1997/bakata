@@ -137,13 +137,31 @@ final class InboundProcessor
         // A paused chat stays paused.
         if($conversation['mode']==='ai')$this->store->setMode((int)$conversation['id'],'human',null,'system:phone');
         $this->store->holdForPhone($conversation);
+        $this->applyWaitingEdits($id,(int)$contact['id'],$wamid);
     }
 
-    /** A deletion or an edit made in the app. It may arrive before its original, so it is tried a few times. */
+    /** Edits that arrived long before this original, oldest first. */
+    private function applyWaitingEdits(int $id,int $contactId,string $wamid): void
+    {
+        $edits=array_filter($this->store->waitingEdits($wamid),fn(array $edit):bool=>$this->isRecipient($contactId,$edit));
+        uasort($edits,static fn(array $a,array $b):int=>(int)($a['timestamp']??0)<=>(int)($b['timestamp']??0));
+        foreach($edits as $row=>$edit){
+            $message=$this->store->db->one('SELECT * FROM '.$this->store->db->table('messages').' WHERE id=?',[$id]);
+            $this->store->editMessage($message,($edit['text']??null)===null?null:(string)$edit['text'],(int)($edit['timestamp']??0));
+            $this->store->editApplied((int)$row);
+        }
+    }
+
+    /**
+     * A deletion or an edit made in the app. It may arrive before its original, so it is tried a few times; after that a
+     * deletion is remembered and an edit keeps waiting in its receipt until the original arrives or retention removes it.
+     */
     private function changeEchoed(array $event,array $job): void
     {
         $found=false;
         $this->store->withInboxLock($job,function() use($event,&$found):void{
+            // The app names two different people: nothing is changed or remembered.
+            if($this->namesTwoPeople($event)){$found=true;return;}
             $original=(string)($event['original']??'');
             $message=$this->sentMessage($original);
             if($message===null){
@@ -159,15 +177,28 @@ final class InboundProcessor
         // After the commit: a delete that is rolled back keeps its file.
         if($event['kind']==='echo_revoke')MediaLibrary::fromWordPress($this->store)->purgeRevoked();
         if(!$found&&(int)$job['attempts']<self::STATUS_MATCH_ATTEMPTS){$this->store->inboxFail($job,'echo_original_unmatched');return;}
+        if(!$found&&$event['kind']==='echo_edit'){$this->store->inboxAwaitOriginal($job);return;}
         $this->store->inboxDone($job);
     }
 
     private function isRecipient(int $contactId,array $event): bool
     {
         $contact=$this->store->contactById($contactId);
-        if($contact===null)return false;
+        if($contact===null||$this->namesTwoPeople($event))return false;
         foreach(['bsuid','phone_hash'] as $id)if(($event[$id]??null)!==null&&$event[$id]===$contact[$id])return true;
         return false;
+    }
+
+    /** True when the BSUID and the phone of one event belong to two different contacts. */
+    private function namesTwoPeople(array $event): bool
+    {
+        $db=$this->store->db;$found=[];
+        foreach(['bsuid','phone_hash'] as $column){
+            if(($event[$column]??null)===null)continue;
+            $row=$db->one('SELECT id FROM '.$db->table('contacts')." WHERE $column=?",[$event[$column]]);
+            if($row!==null)$found[(int)$row['id']]=true;
+        }
+        return count($found)>1;
     }
 
     /** The outgoing message with this WhatsApp id, whether it was written in the app or sent from Bakatá. */

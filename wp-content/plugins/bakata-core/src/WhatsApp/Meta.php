@@ -619,6 +619,9 @@ final class EventNormalizer
     private static function echoed(mixed $e, string $phoneId): ?array
     {
         if (!is_array($e)) { return null; }
+        foreach (['to', 'to_user_id'] as $recipient) {
+            if (isset($e[$recipient]) && !is_string($e[$recipient])) { return null; }
+        }
         $customer = ['id' => $e['id'] ?? null, 'from' => $e['to'] ?? null, 'from_user_id' => $e['to_user_id'] ?? null,
             'timestamp' => $e['timestamp'] ?? 0];
         $type = $e['type'] ?? '';

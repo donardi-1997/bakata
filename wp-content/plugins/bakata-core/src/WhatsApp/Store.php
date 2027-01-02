@@ -618,8 +618,6 @@ final class Store
 
     // ---------- chats taken from the phone ----------
 
-    private const PHONE_HOLD = 365 * 86400;
-
     /**
      * Someone wrote from the phone: until the chat is returned to the AI, automations do not act on it. What was already
      * scheduled stays marked (order notices included), and what was queued and not yet sent is cancelled.
@@ -627,8 +625,8 @@ final class Store
     public function holdForPhone(array $conversation): void
     {
         $key = 'phone:' . (int) $conversation['id'];
-        $this->resetCounter($key);
-        $this->bump($key, self::PHONE_HOLD);
+        // Never expires: only returning the chat to the AI (setMode) removes it.
+        $this->db->insert('counters', ['k' => $key, 'n' => 1, 'expires_at' => PHP_INT_MAX], true);
         $contact = (int) $conversation['contact_id'];
         foreach ($this->db->all('SELECT id,context FROM ' . $this->t('workflow_runs') . ' WHERE contact_id=? AND status IN (?,?,?)',
             [$contact, 'queued', 'running', 'waiting']) as $run) {
@@ -719,6 +717,29 @@ final class Store
         $this->db->exec('UPDATE ' . $this->t('inbox') . ' SET status=?, locked_until=0, next_attempt_at=?, error=?, updated_at=? WHERE id=? AND lock_token=?',
             [$dead ? 'dead' : 'pending', $this->now() + self::backoff($attempts), mb_substr($error, 0, 255), $this->now(), (int) $job['id'], $job['lock_token']]);
         if ($dead) { $this->audit('system', 'inbox.dead', 'inbox', (string) $job['id'], ['error' => mb_substr($error, 0, 120)]); }
+    }
+
+    /** Keeps an edit whose original has not arrived. It is not retried; erasure and retention remove it like any receipt. */
+    public function inboxAwaitOriginal(array $job): void
+    {
+        $this->db->exec('UPDATE ' . $this->t('inbox') . ' SET status=?, locked_until=0, error=NULL, updated_at=? WHERE id=? AND lock_token=?',
+            ['awaiting', $this->now(), (int) $job['id'], $job['lock_token']]);
+    }
+
+    /** @return array<int,array<string,mixed>> waiting edits of one message, by inbox row id */
+    public function waitingEdits(string $wamid): array
+    {
+        $edits = [];
+        foreach ($this->db->all('SELECT id,payload FROM ' . $this->t('inbox') . ' WHERE status=? AND kind=?', ['awaiting', 'echo_edit']) as $row) {
+            $event = self::decode($row['payload']);
+            if (($event['original'] ?? null) === $wamid) { $edits[(int) $row['id']] = $event; }
+        }
+        return $edits;
+    }
+
+    public function editApplied(int $inboxId): void
+    {
+        $this->db->exec('UPDATE ' . $this->t('inbox') . ' SET status=?, updated_at=? WHERE id=?', ['done', $this->now(), $inboxId]);
     }
 
     /** Re-queue an inbox processing job whose worker died; it is reclaimed by claim() after the lock expires. */

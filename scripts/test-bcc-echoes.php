@@ -16,7 +16,7 @@ final class WP_REST_Response{public function __construct(public mixed $data=null
 final class WP_Error{public function __construct(public string $code='',public string $message='',public array $data=[]){}}
 foreach(glob($d.'src/Intelligence/Admin*.php') as $x)require_once $x;
 preg_match_all('#src/WhatsApp/([A-Za-z]+)\.php#',(string)file_get_contents($d.'bakata-core.php'),$ff);foreach($ff[1] as $x)require_once $d."src/WhatsApp/$x.php";
-use Bakata\Core\WhatsApp\{Admin,AdminViews,Agent,AgentProvider,Config,FixedClock,Inbox,InboundProcessor,MediaLibrary,MediaSource,Migrator,PdoDb,Policy,Presenter,Privacy,Rest,Satisfaction,Store,Worker,WorkflowEngine,WorkflowNotifier,WorkflowStore};
+use Bakata\Core\WhatsApp\{Admin,AdminViews,Agent,AgentProvider,Config,FixedClock,Inbox,InboundProcessor,Marketing,MediaLibrary,MediaSource,Migrator,PdoDb,Policy,Presenter,Privacy,Rest,Satisfaction,Store,Worker,WorkflowEngine,WorkflowNotifier,WorkflowStore};
 function ok(bool $c,string $l):void{if(!$c){fwrite(STDERR,"BCC echoes: $l\n");exit(1);}}
 
 final class Notifier implements WorkflowNotifier{public function notify(int $userId,string $subject,string $body,int $conversationId=0): bool{return true;}}
@@ -47,7 +47,7 @@ $env=static function(?PDO $pdo=null,array $options=[]):array{
     $config=new Config($options+['phone_number_id'=>'111222333'],static fn(string $n):?string=>['HASH_KEY'=>'k','APP_SECRET'=>'s','VERIFY_TOKEN'=>'v'][$n]??null);
     (new Migrator($db))->migrate();$store=new Store($db,$clock,$config);$policy=new Policy($store,$config,$clock);
     $flows=new WorkflowStore($store);$engine=new WorkflowEngine($store,$policy,$config,$clock,new Notifier());$ai=new Ai();
-    $inbound=new InboundProcessor($store,$config,$policy,new Agent($ai,$config,$store),null,new Satisfaction($store),$engine);
+    $inbound=new InboundProcessor($store,$config,$policy,new Agent($ai,$config,$store),null,new Satisfaction($store),$engine,new Marketing($store,$policy,$config,$clock));
     $worker=new Worker($store,$inbound,null,$clock,$engine);$rest=new Rest($config,$store,$inbound);
     return compact('db','clock','config','store','policy','flows','ai','worker','rest');
 };
@@ -176,7 +176,7 @@ ok(rows($e,'messages')[1]['body']===null,'a deleted message cannot be edited');
 $before=[rows($e,'messages'),rows($e,'conversations'),rows($e,'contacts')];
 post($e,echoes(echoed('wamid.R2','revoke',['original_message_id'=>'wamid.nothing']),$edit('wamid.X4','wamid.none',['type'=>'text','text'=>['body'=>'x']])));
 for($i=0;$i<4;$i++){work($e);$e['clock']->advance(600);}
-ok([rows($e,'messages'),rows($e,'conversations'),rows($e,'contacts')]===$before&&array_unique(array_column(rows($e,'inbox'),'status'))===['done'],'unknown originals change nothing and are dropped');
+ok([rows($e,'messages'),rows($e,'conversations'),rows($e,'contacts')]===$before&&array_column(array_slice(rows($e,'inbox'),-2),'status')===['done','awaiting'],'unknown originals change nothing; the delete is remembered and the edit waits');
 // A customer message cannot be rewritten by an echo.
 post($e,customer('wamid.C9','mío'));work($e);post($e,echoes(echoed('wamid.R3','revoke',['original_message_id'=>'wamid.C9'])));work($e);
 ok(in_array('mío',array_column(rows($e,'messages'),'body'),true),'customer messages are left alone');
@@ -284,5 +284,71 @@ $e=$env(null,['auto_reply'=>true]);post($e,customer('wamid.C1','precio?'));work(
 ok(array_column(rows($e,'outbox'),'status')===['queued'],'the AI reply is queued');
 post($e,echoes(echoed('wamid.E1','text',['body'=>'voy'])));work($e);
 ok(array_column(rows($e,'outbox'),'status')===['cancelled']&&str_contains(thread($e,1),'Cancelado'),'and is not sent once the phone took the chat');
+
+// ---------------------------------------------------------------- S5: phone and BSUID of two different people
+$e=$env();post($e,customer('wamid.C1','hola'),echoes(echoed('wamid.A','text',['body'=>'para uno']),echoed('wamid.B','text',['body'=>'para ana'],['to_user_id'=>'CO.ana'])));work($e);
+$both=['to'=>'573001112233','to_user_id'=>'CO.ana'];$before=[rows($e,'messages'),rows($e,'conversations'),rows($e,'contacts')];
+foreach(['wamid.A','wamid.B'] as $i=>$of)post($e,echoes(echoed("wamid.KE$i",'edit',['original_message_id'=>$of,'message'=>['type'=>'text','text'=>['body'=>'cruzado']]],$both)),echoes(echoed("wamid.KR$i",'revoke',['original_message_id'=>$of],$both)));
+for($i=0;$i<4;$i++){work($e);$e['clock']->advance(600);}
+ok([rows($e,'messages'),rows($e,'conversations'),rows($e,'contacts')]===$before,'conflicting recipient identifiers revoke and edit nothing');
+post($e,echoes(echoed('wamid.KR9','revoke',['original_message_id'=>'wamid.Z'],$both),echoed('wamid.KE9','edit',['original_message_id'=>'wamid.Y','message'=>['type'=>'text','text'=>['body'=>'cruzado']]],$both)));
+for($i=0;$i<4;$i++){work($e);$e['clock']->advance(600);}
+post($e,echoes(echoed('wamid.Z','text',['body'=>'queda']),echoed('wamid.Y','text',['body'=>'igual'])));work($e);
+ok(array_slice(array_column(rows($e,'messages'),'body'),-2)===['queda','igual'],'nor is anything remembered for later');
+
+// ---------------------------------------------------------------- S3: a later customer message on a held chat
+foreach(['human','paused'] as $mode)foreach(['trigger.message','trigger.conversation'] as $trigger){
+    $e=$env(null,['auto_reply'=>true]);post($e,echoes(echoed('wamid.E1','text',['body'=>'voy'])));work($e);
+    if($mode==='paused')$e['store']->setMode(1,'paused',null,'wp:1');
+    foreach(['reply'=>['action.reply',['text'=>'Hola']],'close'=>['action.close',[]],'mode'=>['action.mode',['mode'=>'ai']],'tag'=>['action.tag',['operation'=>'add','tag'=>'visto']]] as $name=>$step)$graph($e,$name,[$trigger,[]],$step);
+    post($e,customer('wamid.C1','hola'));work($e);
+    $c=rows($e,'conversations')[0];
+    ok(count(rows($e,'conversations'))===1&&$c['status']==='open'&&$c['mode']===$mode&&rows($e,'outbox')===[]&&count(rows($e,'messages'))===2&&$e['ai']->calls===0,"held ($mode, $trigger): no reply, send, close or mode change");
+    ok(str_contains((string)rows($e,'contacts')[0]['tags'],'visto'),'tag steps still run');
+}
+
+// ---------------------------------------------------------------- S3: the hold does not expire
+$e=$env();$closes($e);post($e,echoes(echoed('wamid.E1','text',['body'=>'voy'])));work($e);
+$e['clock']->advance(3*365*86400);post($e,customer('wamid.C1','hola'));work($e);$later($e);
+ok($e['store']->heldByPhone(1)&&rows($e,'conversations')[0]['status']==='open','years later the chat is still held');
+$e['store']->setMode(1,'ai',null,'wp:1');ok(!$e['store']->heldByPhone(1),'returning it to the AI releases it');
+
+// ---------------------------------------------------------------- S5: a campaign message deleted before Chats shows it
+$e=$env();$e['store']->contact(null,'573001112233');
+$campaign=$e['db']->insert('campaigns',['name'=>'Oferta','template'=>'oferta','language'=>'es_CO','segment'=>'{}','status'=>'planned','stats'=>'{}','created_at'=>NOW,'updated_at'=>NOW]);
+$row=$e['store']->enqueue("campaign:$campaign:contact:1",1,'marketing','template',['_read'=>'oferta secreta'],'campaign',null,null,'sent');
+$e['db']->update('outbox',['wamid'=>'wamid.camp'],['id'=>(int)$row['id']]);
+post($e,echoes(echoed('wamid.R','revoke',['original_message_id'=>'wamid.camp'])));
+for($i=0;$i<4;$i++){work($e);$e['clock']->advance(600);}
+ok(rows($e,'messages')===[],'nothing in Chats yet');
+post($e,customer('wamid.C1','hola'));work($e);
+$m=rows($e,'messages');
+ok($m[0]['type']==='revoked'&&$m[0]['body']===null&&str_contains(article($e,1,(int)$m[0]['id']),'Se eliminó este mensaje')&&!str_contains(thread($e,1).listing($e),'oferta secreta'),'a deleted campaign message never shows its words');
+
+// ---------------------------------------------------------------- S5: an edit that arrives long before its original
+$e=$env();
+$early=static fn(string $id,string $of,string $text,int $at,array $to=['to'=>'573001112233']):array=>echoes(['timestamp'=>(string)$at]+echoed($id,'edit',['original_message_id'=>$of,'message'=>['type'=>'text','text'=>['body'=>$text]]],$to));
+post($e,$early('wamid.X2','wamid.L','precio 12',NOW+10),$early('wamid.X1','wamid.L','precio 11',NOW+5),$early('wamid.X3','wamid.L','ajeno',NOW+20,['to'=>'573004445566']));
+for($i=0;$i<6;$i++){work($e);$e['clock']->advance(600);}
+ok(rows($e,'messages')===[]&&rows($e,'conversations')===[]&&rows($e,'contacts')===[],'an unknown original shows nothing');
+post($e,echoes(echoed('wamid.L','text',['body'=>'precio 10'])));work($e);
+$m=rows($e,'messages');
+ok(count($m)===1&&$m[0]['body']==='precio 12'&&str_contains(article($e,1,(int)$m[0]['id']),'Editado')&&str_contains(listing($e),'precio 12'),'the waiting edit is applied to the late original');
+// Bounded text, erased with the person, and dropped when the original was deleted.
+post($e,$early('wamid.X4','wamid.M',str_repeat('a',9000),NOW+5,['to'=>'573004445566']));for($i=0;$i<4;$i++){work($e);$e['clock']->advance(600);}
+ok(max(array_map(static fn(array $r):int=>strlen((string)$r['payload']),rows($e,'inbox')))<6000,'what waits is bounded');
+$e['store']->contact(null,'573004445566');(new Privacy($e['store'],$e['config']))->eraseContact(2,'wp:1');
+ok(!str_contains(Store::json(rows($e,'inbox')),'aaaa'),'erasure removes a waiting edit');
+post($e,echoes(echoed('wamid.R','revoke',['original_message_id'=>'wamid.N'])),$early('wamid.X5','wamid.N','no volver',NOW+5));for($i=0;$i<4;$i++){work($e);$e['clock']->advance(600);}
+post($e,echoes(echoed('wamid.N','text',['body'=>'secreto'])));work($e);
+$m=rows($e,'messages');ok(end($m)['type']==='revoked'&&end($m)['body']===null,'a deleted original stays deleted');
+
+// ---------------------------------------------------------------- S1: malformed recipient fields
+$e=$env();$warnings=[];set_error_handler(static function(int $n,string $message) use(&$warnings):bool{$warnings[]=$message;return true;});
+$bad=[];$n=0;foreach([['to_user_id'=>['x']],['to'=>['573001112233']],['to'=>'573001112233','to_user_id'=>['x']],['to_user_id'=>'CO.ana','to'=>['x']],['to_user_id'=>5]] as $to){
+    $bad[]=echoed('wamid.bad'.(++$n),'text',['body'=>'x'],$to);$bad[]=echoed('wamid.badr'.$n,'revoke',['original_message_id'=>'wamid.q'],$to);
+}
+$new=post($e,echoes(...$bad));restore_error_handler();
+ok($new===0&&$warnings===[]&&rows($e,'inbox')===[],'malformed recipients are rejected without warnings');
 
 echo "BCC echoes: OK\n";
