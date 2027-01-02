@@ -112,7 +112,7 @@ final class Presenter
     public static function media(string $type): string
     {
         return ['image'=>'Imagen','audio'=>'Audio','video'=>'Video','document'=>'Documento','sticker'=>'Sticker','location'=>'Ubicación','contacts'=>'Contacto compartido','reaction'=>'Reacción',
-            'order'=>'Pedido desde el catálogo','button'=>'Respuesta con botón','interactive'=>'Respuesta interactiva','template'=>'Plantilla','system'=>'Aviso de WhatsApp','revoked'=>'Se eliminó este mensaje'][$type]??'Mensaje que el panel no puede mostrar';
+            'order'=>'Pedido desde el catálogo','button'=>'Respuesta con botón','interactive'=>'Respuesta interactiva','template'=>'Plantilla','system'=>'Aviso de WhatsApp','revoked'=>'Se eliminó este mensaje','album'=>'Álbum'][$type]??'Mensaje que el panel no puede mostrar';
     }
 
     public static function initials(?string $name): string
