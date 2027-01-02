@@ -674,8 +674,8 @@ final class WorkflowEngine
             // The customer wrote again before the turn came: the wait starts over with that message.
             if($this->store->db->one('SELECT id FROM '.$this->t('messages').' WHERE conversation_id=? AND direction=? AND id>?',[$chat,'in',$message])!==null)return 'customer_replied';
         }
-        return $this->store->db->one('SELECT r.id FROM '.$this->t('messages').' r LEFT JOIN '.$this->t('outbox').' o ON o.id=r.outbox_id WHERE r.conversation_id=? AND r.id>? AND r.author=? AND COALESCE(o.status,r.status) NOT IN (?,?,?)',
-            [$chat,$message,'human','failed','blocked','cancelled'])!==null?'already_answered':null;
+        return $this->store->db->one('SELECT r.id FROM '.$this->t('messages').' r LEFT JOIN '.$this->t('outbox').' o ON o.id=r.outbox_id WHERE r.conversation_id=? AND r.id>? AND r.author IN (?,?) AND COALESCE(o.status,r.status) NOT IN (?,?,?)',
+            [$chat,$message,'human','phone','failed','blocked','cancelled'])!==null?'already_answered':null;
     }
 
     /** @return array{out?:string,result?:string,wait?:int,own_mode?:bool,notice?:array,fail?:string,stop?:string} */

@@ -575,6 +575,37 @@ final class Store
             'created_at' => $now, 'updated_at' => $now], true);
     }
 
+    /** Forgets the content of a message deleted in the app. @return list<string> private files for the caller to remove */
+    public function revokeMessage(array $message): array
+    {
+        $id = (int) $message['id'];
+        $files = array_map('strval', array_column($this->db->all('SELECT file FROM ' . $this->t('media_files') . ' WHERE message_id=?', [$id]), 'file'));
+        $this->db->exec('DELETE FROM ' . $this->t('media_files') . ' WHERE message_id=?', [$id]);
+        $this->db->update('messages', ['type' => 'revoked', 'body' => null, 'media' => null, 'updated_at' => $this->now()], ['id' => $id]);
+        $this->repreview($message, 'Se eliminó este mensaje');
+        return $files;
+    }
+
+    /** New text or caption of a message edited in the app. A deleted message and an older edit change nothing. */
+    public function editMessage(array $message, ?string $body, int $at): void
+    {
+        $media = self::decode($message['media'] ?? null);
+        if ($message['type'] === 'revoked' || ($message['type'] === 'text' && $body === null) || (int) ($media['edited'] ?? 0) > $at) {
+            return;
+        }
+        $media['edited'] = max(1, $at);
+        $this->db->update('messages', ['body' => $body, 'media' => self::json($media), 'updated_at' => $this->now()], ['id' => (int) $message['id']]);
+        $this->repreview($message, $body === null ? '[' . $message['type'] . ']' : mb_substr((string) preg_replace('/\s+/', ' ', $body), 0, 150));
+    }
+
+    /** The chat keeps no old words as its preview (and search text) when its last message changes. */
+    private function repreview(array $message, string $preview): void
+    {
+        $this->db->exec('UPDATE ' . $this->t('conversations') . ' SET last_preview=?, updated_at=? WHERE id=? AND NOT EXISTS(SELECT 1 FROM '
+            . $this->t('messages') . ' WHERE conversation_id=? AND id>?)',
+            [$preview, $this->now(), (int) $message['conversation_id'], (int) $message['conversation_id'], (int) $message['id']]);
+    }
+
     /** @return list<array<string,mixed>> */
     public function history(int $conversationId, int $limit = 50, int $beforeId = PHP_INT_MAX): array
     {

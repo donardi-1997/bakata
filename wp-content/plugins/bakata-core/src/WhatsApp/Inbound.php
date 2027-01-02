@@ -17,6 +17,9 @@ final class InboundProcessor
     public function accept(array $event): bool
     {
         if(!isset($event['key'],$event['kind']))return false;
+        // App messages of another number of the account do not belong in these chats.
+        $ours=(string)$this->config->get('phone_number_id');
+        if(str_starts_with((string)$event['kind'],'echo')&&$ours!==''&&($event['phone_number_id']??'')!==$ours)return false;
         $redacted=$event;
         // Keep only bounded, operational fields in the durable receipt.
         if(isset($redacted['phone'])){
@@ -26,7 +29,7 @@ final class InboundProcessor
             // and the phone is what links them to a contact first known by phone (otherwise the same person is split in two).
             if(preg_match('/\A\d{8,15}\z/',$phone)===1){
                 $redacted['phone_hash']=$this->config->phoneHash($phone);
-                if(in_array($event['kind'],['message','preference'],true))$redacted['phone_enc']=$this->store->sealPhone($phone);
+                if(in_array($event['kind'],['message','preference','echo'],true))$redacted['phone_enc']=$this->store->sealPhone($phone);
             }
         }
         if(isset($redacted['text']))$redacted['text']=mb_substr((string)$redacted['text'],0,4096);
@@ -57,6 +60,12 @@ final class InboundProcessor
         }
         if(($event['kind']??'')==='template_status') { $this->store->applyTemplateStatus($event); $this->store->inboxDone($job);return true; }
         $phone=$this->store->openSealedPhone(isset($event['phone_enc'])?(string)$event['phone_enc']:null);
+        // What was written in the WhatsApp Business app takes its own path: nothing a customer message starts happens.
+        if(($event['kind']??'')==='echo') {
+            $this->store->withInboxLock($job,fn()=>$this->echoed($event,$phone));
+            $this->store->inboxDone($job);return true;
+        }
+        if(in_array($event['kind']??'',['echo_revoke','echo_edit'],true)) { $this->changeEchoed($event,$job);return true; }
         if(($event['kind']??'')==='preference') {
             $this->store->withInboxLock($job,function() use($event,$phone):void{
                 $contact=$this->store->contact($event['bsuid']??null,$phone);
@@ -107,6 +116,54 @@ final class InboundProcessor
         $this->maybeReply($conversation,$contact,$event,$job,$replyInput,$preference);
         $this->store->inboxDone($job);
         return true;
+    }
+
+    /** Stores an app message once as outgoing; whoever wrote it holds the chat until it is returned to the AI. */
+    private function echoed(array $event,?string $phone): void
+    {
+        $wamid=(string)($event['wamid']??'');
+        if($this->sentMessage($wamid)!==null||$this->queued($wamid)!==null)return;
+        $contact=$this->store->contact($event['bsuid']??null,$phone);$conversation=$this->store->conversation((int)$contact['id']);
+        $type=(string)($event['type']??'unsupported');$text=(string)($event['text']??'');
+        $id=$this->store->addMessage($conversation,'out',$type,$text===''?null:$text,'phone',$wamid,$event['media']??null,null,'sent');
+        if($id===0)return;
+        $this->store->queueMedia($id,(int)$contact['id'],$type,$event['media']??null);
+        // A paused chat stays paused.
+        if($conversation['mode']==='ai')$this->store->setMode((int)$conversation['id'],'human',null,'system:phone');
+    }
+
+    /** A deletion or an edit made in the app. It may arrive before its original, so it is tried a few times. */
+    private function changeEchoed(array $event,array $job): void
+    {
+        $files=[];$found=false;
+        $this->store->withInboxLock($job,function() use($event,&$files,&$found):void{
+            $message=$this->sentMessage((string)($event['original']??''));
+            if($message===null)return;
+            $found=true;
+            if($event['kind']==='echo_revoke')$files=$this->store->revokeMessage($message);
+            else $this->store->editMessage($message,($event['text']??null)===null?null:(string)$event['text'],(int)($event['timestamp']??0));
+        });
+        if(!$found&&(int)$job['attempts']<self::STATUS_MATCH_ATTEMPTS){$this->store->inboxFail($job,'echo_original_unmatched');return;}
+        if($files!==[])MediaLibrary::fromWordPress($this->store)->remove($files); // only once the rows are really gone
+        $this->store->inboxDone($job);
+    }
+
+    /** The outgoing message with this WhatsApp id, whether it was written in the app or sent from Bakatá. */
+    private function sentMessage(string $wamid): ?array
+    {
+        $db=$this->store->db;$find=static fn(string $column,mixed $value):?array=>$db->one('SELECT * FROM '.$db->table('messages')." WHERE $column=? AND direction=?",[$value,'out']);
+        if($wamid==='')return null;
+        if(($message=$find('wamid',$wamid))!==null)return $message;
+        $sent=$this->queued($wamid);
+        if($sent===null)return null;
+        // An automatic answer keeps its message as the draft with the same receipt.
+        return $find('outbox_id',(int)$sent['id'])??(str_starts_with((string)$sent['intent_key'],'reply:')?$find('wamid','suggested.'.substr((string)$sent['intent_key'],6)):null);
+    }
+
+    private function queued(string $wamid): ?array
+    {
+        $db=$this->store->db;
+        return $db->one('SELECT id,intent_key FROM '.$db->table('outbox').' WHERE wamid=?',[$wamid]);
     }
 
     /** Runs the operator's automations for a stored message. A failure is audited and never breaks the inbound job. */

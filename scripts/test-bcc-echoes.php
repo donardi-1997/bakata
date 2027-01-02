@@ -1,0 +1,180 @@
+<?php
+// WA-14: what the team writes in the WhatsApp Business app shows in Chats. Signed webhook -> worker -> thread.
+declare(strict_types=1);
+$d=__DIR__.'/../wp-content/plugins/bakata-core/';
+define('WP_CONTENT_DIR',sys_get_temp_dir().DIRECTORY_SEPARATOR.'bcc-echo-'.bin2hex(random_bytes(6)));
+mkdir(WP_CONTENT_DIR);
+register_shutdown_function(static function():void{$root=WP_CONTENT_DIR.'/bakata-private-media';foreach(glob($root.'/{,.}[!.]*',GLOB_BRACE)?:[] as $f)@unlink($f);@rmdir($root);@rmdir(WP_CONTENT_DIR);});
+foreach(['esc_html','esc_attr','esc_textarea'] as $f){ eval("function $f(\$s){return htmlspecialchars((string)\$s,ENT_QUOTES);}"); }
+function esc_url($s){return str_replace('&','&#038;',(string)$s);} function admin_url($p=''){return '/wp-admin/'.$p;}
+function wp_nonce_field($a,$n='_wpnonce',$r=true,$e=true){return '';} function wp_create_nonce($a){return 'NONCE-'.$a;}
+function sanitize_key($k){return strtolower(preg_replace('/[^a-z0-9_\-]/i','',(string)$k));}
+function sanitize_text_field($s){return trim(strip_tags((string)$s));}
+function wp_unslash($v){return $v;} function absint($v){return abs((int)$v);} function selected($a,$b,$e=true){return $a==$b?' selected':'';}
+function get_users($a=[]){return [];} function get_current_user_id(){return 7;} function get_option($k,$v=false){return $v;}
+final class WP_REST_Response{public function __construct(public mixed $data=null,public int $status=200){}}
+final class WP_Error{public function __construct(public string $code='',public string $message='',public array $data=[]){}}
+foreach(glob($d.'src/Intelligence/Admin*.php') as $x)require_once $x;
+preg_match_all('#src/WhatsApp/([A-Za-z]+)\.php#',(string)file_get_contents($d.'bakata-core.php'),$ff);foreach($ff[1] as $x)require_once $d."src/WhatsApp/$x.php";
+use Bakata\Core\WhatsApp\{Admin,AdminViews,Agent,AgentProvider,Config,FixedClock,Inbox,InboundProcessor,MediaLibrary,MediaSource,Migrator,PdoDb,Policy,Presenter,Privacy,Rest,Satisfaction,Store,Worker,WorkflowEngine,WorkflowNotifier,WorkflowStore};
+function ok(bool $c,string $l):void{if(!$c){fwrite(STDERR,"BCC echoes: $l\n");exit(1);}}
+
+final class Notifier implements WorkflowNotifier{public function notify(int $userId,string $subject,string $body,int $conversationId=0): bool{return true;}}
+final class Ai implements AgentProvider{public int $calls=0;public function answer(array $context,string $input,array $facts): array{$this->calls++;return ['text'=>'IA: '.$input];}}
+final class Source implements MediaSource
+{
+    public int $asked=0;
+    public function media(string $mediaId): array{$this->asked++;return ['url'=>'https://lookaside.fbsbx.com/x','mime_type'=>['7770002'=>'video/mp4','7770003'=>'application/pdf','7770004'=>'audio/ogg','7770005'=>'image/webp'][$mediaId]??'image/jpeg','sha256'=>hash('sha256','foto'),'file_size'=>4];}
+    public function download(array $media): string{return 'foto';}
+}
+
+const NOW=1700000000;
+$env=static function():array{
+    $db=PdoDb::memory();$clock=new FixedClock(NOW);
+    $config=new Config(['phone_number_id'=>'111222333'],static fn(string $n):?string=>['HASH_KEY'=>'k','APP_SECRET'=>'s','VERIFY_TOKEN'=>'v'][$n]??null);
+    (new Migrator($db))->migrate();$store=new Store($db,$clock,$config);$policy=new Policy($store,$config,$clock);
+    $flows=new WorkflowStore($store);$engine=new WorkflowEngine($store,$policy,$config,$clock,new Notifier());$ai=new Ai();
+    $inbound=new InboundProcessor($store,$config,$policy,new Agent($ai,$config,$store),null,new Satisfaction($store),$engine);
+    $worker=new Worker($store,$inbound,null,$clock,$engine);$rest=new Rest($config,$store,$inbound);
+    return compact('db','clock','config','store','policy','flows','ai','worker','rest');
+};
+/** Posts one signed webhook with the given changes and answers how many events were new. */
+function post(array $e,array ...$changes): int
+{
+    $raw=json_encode(['object'=>'whatsapp_business_account','entry'=>[['id'=>'1','changes'=>$changes]]],JSON_THROW_ON_ERROR);
+    $request=new class($raw){public function __construct(private string $raw){}public function get_method(){return 'POST';}public function get_body(){return $this->raw;}public function get_header($n){return 'sha256='.hash_hmac('sha256',$this->raw,'s');}};
+    $response=$e['rest']->webhook($request);ok($response instanceof WP_REST_Response&&$response->status===200,'the webhook is accepted');
+    return $response->data['accepted'];
+}
+function work(array $e): void{$run=$e['worker']->run(50);ok(($run['errors']??[])===[]&&$run['inbox_failed']===0,'clean worker pass: '.json_encode($run));}
+function change(string $field,string $list,array $items,string $phoneId='111222333'): array
+{ return ['field'=>$field,'value'=>['messaging_product'=>'whatsapp','metadata'=>['phone_number_id'=>$phoneId],$list=>$items]]; }
+function echoed(string $id,string $type,array $object=[],array $to=['to'=>'573001112233']): array
+{ return ['from'=>'573009998877','id'=>$id,'timestamp'=>(string)NOW,'type'=>$type]+$to+($object===[]?[]:[$type=>$object]); }
+function echoes(array ...$items): array{return change('smb_message_echoes','message_echoes',$items);}
+function customer(string $id,string $text,string $from='573001112233'): array
+{ return change('messages','messages',[['from'=>$from,'id'=>$id,'timestamp'=>(string)NOW,'type'=>'text','text'=>['body'=>$text]]]); }
+function rows(array $e,string $table): array{return $e['db']->all('SELECT * FROM '.$e['db']->table($table).' ORDER BY id');}
+function thread(array $e,int $chat): string{return AdminViews::chat($e['store'],$e['config'],$chat,Admin::filters([]));}
+function listing(array $e): string{return AdminViews::rows((new Inbox($e['store']))->rows(Admin::filters([]),7),Admin::filters([]),0,Presenter::fromConfig($e['config'],NOW),[],true);}
+function article(array $e,int $chat,int $message): string{ok(preg_match('#<article [^>]*data-id="'.$message.'">(.*?)</article>#s',thread($e,$chat),$m)===1,"message $message is on screen");return $m[1];}
+$flow=static function(array $e,string $trigger):void{
+    $id=$e['flows']->save(null,$trigger,['version'=>1,'nodes'=>[['id'=>'n1','type'=>$trigger,'x'=>1,'y'=>1,'config'=>[]],['id'=>'n2','type'=>'action.reply','x'=>200,'y'=>1,'config'=>['text'=>'Bienvenida']]],'edges'=>[['from'=>'n1','out'=>'main','to'=>'n2']]],'wp:1',1);
+    ok($e['flows']->setActive($id,true,'wp:1')===[],'automation is active');
+};
+
+// ---------------------------------------------------------------- S1, S2, S3: a chat that starts on the phone
+$e=$env();$flow($e,'trigger.message');$flow($e,'trigger.conversation');
+ok(post($e,echoes(echoed('wamid.E1','text',['body'=>'STOP'])))===1,'the echo is stored');work($e);
+$m=rows($e,'messages');$c=rows($e,'conversations');$p=rows($e,'contacts');
+ok(count($m)===1&&$m[0]['direction']==='out'&&$m[0]['body']==='STOP'&&$m[0]['wamid']==='wamid.E1','one outgoing message');
+ok(count($c)===1&&$c[0]['status']==='open'&&$c[0]['mode']==='human'&&(int)$c[0]['unread']===0,'a new chat, held by a person, nothing unread');
+ok($p[0]['last_inbound_at']===null&&$p[0]['phone_last4']==='2233','the 24 h window does not start');
+ok(!$e['policy']->isSuppressed($p[0],'marketing')&&$e['ai']->calls===0&&rows($e,'workflow_runs')===[]&&rows($e,'outbox')===[]&&rows($e,'consents')===[],'no opt-out, AI, automation or send');
+ok(!str_contains((string)rows($e,'inbox')[0]['payload'],'573001112233'),'the receipt keeps no plain phone');
+$chat=(int)$c[0]['id'];$one=article($e,$chat,(int)$m[0]['id']);
+ok(str_contains($one,'>Desde el celular</p>')&&str_contains($one,'STOP')&&!str_contains($one,'bk-wa-state'),'labelled as sent from the phone, with no invented delivery state');
+ok(str_contains(listing($e),'Desde el celular: ')&&!str_contains(listing($e),'Por responder'),'the list says so and nobody is waiting');
+ok(post($e,echoes(echoed('wamid.E1','text',['body'=>'STOP'])))===0,'redelivery is not a new event');
+// Even once the receipt was purged, and after the chat went back to the AI.
+$e['db']->exec('DELETE FROM '.$e['db']->table('inbox'));$e['store']->setMode($chat,'ai',null,'wp:1');
+post($e,echoes(echoed('wamid.E1','text',['body'=>'STOP'])));work($e);
+ok(count(rows($e,'messages'))===1&&rows($e,'conversations')[0]['mode']==='ai','redelivery changes nothing');
+// A status for an echo shows nothing and changes nothing.
+$before=rows($e,'messages');post($e,change('messages','statuses',[['id'=>'wamid.E1','status'=>'delivered','timestamp'=>(string)NOW,'recipient_id'=>'573001112233']]));work($e);
+ok(rows($e,'messages')===$before,'a status for an echo leaves the message alone');
+ok(post($e,change('smb_message_echoes','message_echoes',[echoed('wamid.other','text',['body'=>'x'])],'999'))===0,'another phone number is ignored');
+
+// ---------------------------------------------------------------- S2, S3: a customer who was waiting
+$e=$env();post($e,customer('wamid.C1','¿Tienen envíos?'));work($e);
+$contact=rows($e,'contacts')[0];$chat=(int)rows($e,'conversations')[0]['id'];$calls=$e['ai']->calls;$flow($e,'trigger.message');
+$e['clock']->advance(600);
+post($e,echoes(echoed('wamid.E2','text',['body'=>'Sí, a todo el país'])));work($e);
+$c=rows($e,'conversations')[0];
+ok((int)$c['unread']===1&&rows($e,'contacts')[0]['last_inbound_at']===$contact['last_inbound_at']&&$e['ai']->calls===$calls,'unread, window and AI are untouched');
+ok($c['mode']==='human'&&(new Inbox($e['store']))->counts(7)['waiting']===0,'no longer waiting, held by a person');
+post($e,customer('wamid.C2','gracias'));work($e);
+ok($e['ai']->calls===$calls&&!in_array('workflow',array_column(rows($e,'messages'),'author'),true),'AI and automations stay quiet while held');
+$e['store']->setMode($chat,'paused',null,'wp:1');post($e,echoes(echoed('wamid.E3','text',['body'=>'Con gusto'])));work($e);
+ok(rows($e,'conversations')[0]['mode']==='paused','a paused chat stays paused');
+$e['store']->closeConversation($chat,'wp:1');post($e,echoes(echoed('wamid.E4','text',['body'=>'Hola de nuevo'])));work($e);
+$c=rows($e,'conversations');ok(count($c)===2&&$c[0]['status']==='closed'&&$c[0]['mode']==='paused'&&$c[1]['status']==='open'&&$c[1]['mode']==='human','a closed chat stays closed');
+
+// A "customer is waiting" automation that already started gives up once the phone answered.
+$e=$env();
+$id=$e['flows']->save(null,'espera',['version'=>1,'nodes'=>[['id'=>'n1','type'=>'trigger.waiting','x'=>1,'y'=>1,'config'=>['minutes'=>5]],['id'=>'n2','type'=>'logic.wait','x'=>200,'y'=>1,'config'=>['amount'=>10,'unit'=>'minutes']],['id'=>'n3','type'=>'action.reply','x'=>400,'y'=>1,'config'=>['text'=>'Ya casi']]],
+    'edges'=>[['from'=>'n1','out'=>'main','to'=>'n2'],['from'=>'n2','out'=>'main','to'=>'n3']]],'wp:1',1);
+ok($e['flows']->setActive($id,true,'wp:1')===[],'waiting automation is active');
+post($e,customer('wamid.W1','hola?'));work($e);$e['clock']->advance(360);work($e);
+ok(array_column($e['flows']->runs($id),'status')===['waiting'],'the run is in its wait');
+post($e,echoes(echoed('wamid.W2','text',['body'=>'Aquí estoy'])));$e['clock']->advance(900);work($e);work($e);
+ok(rows($e,'outbox')===[]&&array_column($e['flows']->runs($id),'status')===['cancelled'],'it does not write after the phone answered');
+
+// A BSUID-only echo, and a batch of two.
+$e=$env();ok(post($e,echoes(echoed('wamid.B1','text',['body'=>'uno'],['to_user_id'=>'CO.ana']),echoed('wamid.B2','text',['body'=>'dos'],['to_user_id'=>'CO.ana'])))===2,'both echoes of a batch');work($e);
+ok(count(rows($e,'contacts'))===1&&rows($e,'contacts')[0]['bsuid']==='CO.ana'&&count(rows($e,'messages'))===2&&count(rows($e,'conversations'))===1,'same chat by BSUID');
+
+// ---------------------------------------------------------------- S1: already sent from Bakatá
+$e=$env();post($e,customer('wamid.C1','hola'));work($e);
+$row=$e['store']->enqueue('op:1',1,'service','text',['text'=>['body'=>'desde el panel']],'human',null,1,'sent');
+$e['store']->addMessage($e['store']->conversationById(1),'out','text','desde el panel','human',null,null,(int)$row['id'],'sent');
+$e['db']->update('outbox',['wamid'=>'wamid.panel'],['id'=>(int)$row['id']]);$e['store']->setMode(1,'ai',null,'wp:1');
+$before=[rows($e,'messages'),rows($e,'conversations')];
+post($e,echoes(echoed('wamid.panel','text',['body'=>'desde el panel'])));work($e);
+ok([rows($e,'messages'),rows($e,'conversations')]===$before,'an echo of a Bakatá send adds nothing');
+
+// ---------------------------------------------------------------- S4: files and unknown types
+$e=$env();
+$kinds=['image'=>'image/jpeg','video'=>'video/mp4','document'=>'application/pdf','audio'=>'audio/ogg','sticker'=>'image/webp'];
+$n=0;foreach($kinds as $type=>$mime)post($e,echoes(echoed('wamid.F'.$type,$type,['id'=>'777000'.(++$n),'mime_type'=>$mime]+($type==='image'?['caption'=>'la foto']:[]))));
+post($e,echoes(echoed('wamid.U','hologram',['x'=>1])));work($e);
+$files=rows($e,'media_files');ok(count($files)===5&&array_unique(array_column($files,'status'))===['pending'],'every file is queued for download');
+$source=new Source();$library=MediaLibrary::fromWordPress($e['store']);$library->run($source);
+ok($source->asked===5&&array_unique(array_column(rows($e,'media_files'),'status'))===['stored'],'and downloaded by the media pass');
+$m=rows($e,'messages');$html=article($e,1,(int)$m[0]['id']);
+ok(str_contains($html,'<img src="/wp-admin/admin-post.php?action=bakata_bcc_media')&&str_contains($html,'la foto')&&str_contains($html,'Imagen enviada por el equipo'),'an echoed image is shown');
+foreach(['video'=>'<video ','document'=>'Descargar documento','audio'=>'<audio ','sticker'=>'Descargar sticker'] as $type=>$say){$i=array_search($type,array_column($m,'type'),true);ok(str_contains(article($e,1,(int)$m[$i]['id']),$say),"an echoed $type is shown");}
+$unknown=$m[5];ok($unknown['type']==='unsupported'&&str_contains(article($e,1,(int)$unknown['id']),'Mensaje que el panel no puede mostrar'),'an unknown type has a placeholder');
+(new Privacy($e['store'],$e['config']))->eraseContact(1,'wp:1');
+ok(rows($e,'messages')===[]&&rows($e,'media_files')===[]&&rows($e,'inbox')===[]&&!$library->has($files[0]['file']),'erasure removes echoes, receipts and files');
+
+// ---------------------------------------------------------------- S5: delete and edit
+$e=$env();
+post($e,echoes(echoed('wamid.T','text',['body'=>'precio 10'])),echoes(echoed('wamid.I','image',['id'=>'7770001','mime_type'=>'image/jpeg','caption'=>'foto vieja'])));work($e);
+$library=MediaLibrary::fromWordPress($e['store']);$library->run(new Source());$file=rows($e,'media_files')[0]['file'];ok($library->has($file),'stored before the delete');
+$edit=static fn(string $id,string $of,array $message,int $at=NOW):array=>['timestamp'=>(string)$at]+echoed($id,'edit',['original_message_id'=>$of,'message'=>$message]);
+post($e,echoes($edit('wamid.X1','wamid.T',['type'=>'text','text'=>['body'=>'precio 12']],NOW+10)));work($e);
+$m=rows($e,'messages');$html=article($e,1,(int)$m[0]['id']);
+ok(count($m)===2&&$m[0]['body']==='precio 12'&&str_contains($html,'precio 12')&&str_contains($html,'Editado')&&!str_contains(thread($e,1),'precio 10'),'an edit replaces the text and marks it');
+ok(!str_contains(article($e,1,(int)$m[1]['id']),'Editado'),'only the edited one is marked');
+post($e,echoes($edit('wamid.X0','wamid.T',['type'=>'text','text'=>['body'=>'precio 11']],NOW+5)));work($e);
+ok(rows($e,'messages')[0]['body']==='precio 12','an older edit that arrives late does not win');
+post($e,echoes($edit('wamid.X2','wamid.I',['type'=>'image','image'=>['caption'=>'foto nueva','id'=>'7770001']])));work($e);
+ok(rows($e,'messages')[1]['body']==='foto nueva'&&str_contains(article($e,1,(int)$m[1]['id']),'<img')&&str_contains(listing($e),'foto nueva'),'an edit changes the caption and keeps the file');
+$e['store']->setMode(1,'ai',null,'wp:1');
+post($e,echoes(echoed('wamid.R','revoke',['original_message_id'=>'wamid.I'])));work($e);
+$html=article($e,1,(int)$m[1]['id']);
+ok(str_contains($html,'Se eliminó este mensaje')&&!str_contains($html,'foto nueva')&&!str_contains($html,'<img')&&!str_contains($html,'todavía no muestra'),'a deleted message says so');
+ok(rows($e,'media_files')===[]&&!$library->has($file)&&rows($e,'messages')[1]['body']===null&&rows($e,'messages')[1]['media']===null,'and its file is gone');
+ok(str_contains(listing($e),'Se eliminó este mensaje')&&!str_contains((string)rows($e,'conversations')[0]['last_preview'],'foto')&&rows($e,'conversations')[0]['mode']==='ai','the list shows it; deleting does not take the chat');
+post($e,echoes($edit('wamid.X3','wamid.I',['type'=>'image','image'=>['caption'=>'otra']],NOW+20)));work($e);
+ok(rows($e,'messages')[1]['body']===null,'a deleted message cannot be edited');
+// An unknown original changes nothing, also after its retries.
+$before=[rows($e,'messages'),rows($e,'conversations'),rows($e,'contacts')];
+post($e,echoes(echoed('wamid.R2','revoke',['original_message_id'=>'wamid.nothing']),$edit('wamid.X4','wamid.none',['type'=>'text','text'=>['body'=>'x']])));
+for($i=0;$i<4;$i++){work($e);$e['clock']->advance(600);}
+ok([rows($e,'messages'),rows($e,'conversations'),rows($e,'contacts')]===$before&&array_unique(array_column(rows($e,'inbox'),'status'))===['done'],'unknown originals change nothing and are dropped');
+// A customer message cannot be rewritten by an echo.
+post($e,customer('wamid.C9','mío'));work($e);post($e,echoes(echoed('wamid.R3','revoke',['original_message_id'=>'wamid.C9'])));work($e);
+ok(in_array('mío',array_column(rows($e,'messages'),'body'),true),'customer messages are left alone');
+// The delete arrives before its original: it is applied once the original is there.
+$e=$env();post($e,echoes(echoed('wamid.R','revoke',['original_message_id'=>'wamid.L']),echoed('wamid.L','text',['body'=>'secreto'])));work($e);
+$e['clock']->advance(600);work($e);
+ok(rows($e,'messages')[0]['type']==='revoked'&&rows($e,'messages')[0]['body']===null,'out of order delete is applied on retry');
+// A message sent from Bakatá and deleted on the phone.
+$row=$e['store']->enqueue('op:1',1,'service','text',['text'=>['body'=>'panel']],'human',null,1,'sent');
+$id=$e['store']->addMessage($e['store']->conversationById(1),'out','text','panel','human',null,null,(int)$row['id'],'sent');
+$e['db']->update('outbox',['wamid'=>'wamid.panel'],['id'=>(int)$row['id']]);
+post($e,echoes(echoed('wamid.R4','revoke',['original_message_id'=>'wamid.panel'])));work($e);
+ok(str_contains(article($e,1,$id),'Se eliminó este mensaje'),'a Bakatá send deleted on the phone is shown as deleted');
+echo "BCC echoes: OK\n";
