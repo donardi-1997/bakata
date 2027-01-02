@@ -30,6 +30,14 @@ Pendiente: revisar la ficha real con las fotos de la dueña (los archivos deben 
 
 Para verificar en una réplica aislada: crea el producto con el slug anterior, sin precio, descripción `Texto anterior: asiento de su automóvil.` y las imágenes aprobadas (`Gato-atigrado-en-manta-termica-уют-3.png` y `Refugio-acogedor-para-perro-en-la-nieve-2.png`) en la galería. Usa una foto excluida como destacada. Crea `ci-control-pad` con título `Control WooCommerce`, la misma descripción, precio y stock disponible. Con las dependencias de `qa` instaladas, ejecuta `BAKATA_BASE_URL=http://localhost:19145 node qa/product-pets.mjs`. Solo permite GET al origen local y no añade productos al carrito.
 
+## Ficha de la manta térmica eléctrica para mascotas
+
+El mismo `inc/store-product-pets.php` (y `product-pets.css`) atiende la ficha pública del slug `manta-termica-electrica-para-mascotas` (SKU `CE_RETNAM_MAS_VIV_TNS`, producto 104). Igual que la del cojín, solo se activa con el producto **publicado** y sin contraseña: en borrador la vista previa muestra la ficha nativa. Precio y botones de compra son los de WooCommerce. No se afirman medidas, voltaje, temperatura, material ni apagado automático.
+
+Galería: solo adjuntos propios del producto, en este orden, con nombre exacto `Imagen-de-ChatGPT-2-ene-2027-<id>` (se admite `-scaled`, no el sufijo `-N`): `10_43_05-1` (producto), `10_43_06-2` (gato), `10_43_07-4` (control), `10_43_06-3` (perro), `10_48_57` (gato), `10_43_08-5` (enrollada). Las tres con mascota dicen «Imagen de presentación». La imagen destacada y cualquier otro archivo no se muestran; si falta uno aprobado, se omite.
+
+Verificación, en una réplica aislada y recién creada (`bakata-sandbox`): ejecutar `scripts/test-product-pets-fixtures-ci.php` con `BAKATA_CI_FIXTURES=1` (con `wp eval-file`, o con `php` dentro del contenedor de WordPress como `www-data`) y luego `BAKATA_BASE_URL=http://localhost:PUERTO node qa/product-pets.mjs`. El fixture crea cojín, producto de control y manta; dibuja imágenes planas salvo que existan copias en `/tmp/bk-pet-images`. `BAKATA_SCREENSHOT_DIR` guarda capturas de la manta a 320–1440 px. Esta prueba no corre en CI.
+
 ## Corrección de inicialización de variantes
 En la ejecución 45813023496, todas las comprobaciones de layout/axe, compra simple y agotado pasaron; la prueba variable leyó el botón antes de terminar la inicialización asíncrona nativa (WooCommerce 11.3.1, add-to-cart-variation.js). QA espera el estado observable selection-needed/disabled, ID de variante cero y selector vacío. Al seleccionar Verde espera el estado enabled y un ID válido; al limpiar vuelve a comprobar el estado no seleccionado y luego selecciona otra vez, verificando el mismo ID. Se mantienen la compra de dos unidades, la comprobación de variante y Store API. No se modifica el motor WooCommerce ni se introducen pausas fijas. Pendiente resultado CI.
 

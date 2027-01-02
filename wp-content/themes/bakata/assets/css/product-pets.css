@@ -1,4 +1,4 @@
-/* WooCommerce product landing for the heated pad; loaded only on its detail page. */
+/* WooCommerce pet landings (heated pad and blanket); loaded only on their detail pages. */
 .bk-product-detail div.product[id^="product-"]:has(> .bk-pet-intro) {
   align-items: start;
 }
@@ -31,6 +31,9 @@
 .bk-pet-thumb {
   display: grid;
   grid-template-rows: auto 1fr;
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
   gap: var(--bk-space-1);
   align-items: center;
   min-block-size: 44px;
@@ -46,13 +49,31 @@
 .bk-pet-thumb:hover { background: var(--bk-surface-muted); }
 .bk-pet-choice--cat:checked ~ .bk-pet-photo--cat,
 .bk-pet-choice--dog:checked ~ .bk-pet-photo--dog,
-.bk-pet-choice--control:checked ~ .bk-pet-photo--control { display: block; }
+.bk-pet-choice--control:checked ~ .bk-pet-photo--control,
+.bk-pet-choice--m1:checked ~ .bk-pet-photo--m1,
+.bk-pet-choice--m2:checked ~ .bk-pet-photo--m2,
+.bk-pet-choice--m3:checked ~ .bk-pet-photo--m3,
+.bk-pet-choice--m4:checked ~ .bk-pet-photo--m4,
+.bk-pet-choice--m5:checked ~ .bk-pet-photo--m5,
+.bk-pet-choice--m6:checked ~ .bk-pet-photo--m6 { display: block; }
 .bk-pet-choice--cat:checked ~ .bk-pet-thumb--cat,
 .bk-pet-choice--dog:checked ~ .bk-pet-thumb--dog,
-.bk-pet-choice--control:checked ~ .bk-pet-thumb--control { border-color: var(--bk-primary); background: var(--bk-surface); }
+.bk-pet-choice--control:checked ~ .bk-pet-thumb--control,
+.bk-pet-choice--m1:checked ~ .bk-pet-thumb--m1,
+.bk-pet-choice--m2:checked ~ .bk-pet-thumb--m2,
+.bk-pet-choice--m3:checked ~ .bk-pet-thumb--m3,
+.bk-pet-choice--m4:checked ~ .bk-pet-thumb--m4,
+.bk-pet-choice--m5:checked ~ .bk-pet-thumb--m5,
+.bk-pet-choice--m6:checked ~ .bk-pet-thumb--m6 { border-color: var(--bk-primary); background: var(--bk-surface); }
 .bk-pet-choice--cat:focus-visible ~ .bk-pet-thumb--cat,
 .bk-pet-choice--dog:focus-visible ~ .bk-pet-thumb--dog,
-.bk-pet-choice--control:focus-visible ~ .bk-pet-thumb--control { outline: 2px solid var(--bk-primary); outline-offset: 2px; }
+.bk-pet-choice--control:focus-visible ~ .bk-pet-thumb--control,
+.bk-pet-choice--m1:focus-visible ~ .bk-pet-thumb--m1,
+.bk-pet-choice--m2:focus-visible ~ .bk-pet-thumb--m2,
+.bk-pet-choice--m3:focus-visible ~ .bk-pet-thumb--m3,
+.bk-pet-choice--m4:focus-visible ~ .bk-pet-thumb--m4,
+.bk-pet-choice--m5:focus-visible ~ .bk-pet-thumb--m5,
+.bk-pet-choice--m6:focus-visible ~ .bk-pet-thumb--m6 { outline: 2px solid var(--bk-primary); outline-offset: 2px; }
 .bk-pet-facts { display: grid; gap: var(--bk-space-4); }
 .bk-pet-facts dl {
   display: grid;
