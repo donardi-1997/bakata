@@ -355,4 +355,31 @@ $bad=[];$n=0;foreach([['to_user_id'=>['x']],['to'=>['573001112233']],['to'=>'573
 $new=post($e,echoes(...$bad));restore_error_handler();
 ok($new===0&&$warnings===[]&&rows($e,'inbox')===[],'malformed recipients are rejected without warnings');
 
+// ---------------------------------------------------------------- S1: an echo naming two different people is ignored
+$e=$env();$e['store']->contact('CO.ana','573001112233');$e['store']->contact('CO.beto','573004445566');
+$graph($e,'saludo',['trigger.message',[]],['action.reply',['text'=>'Hola']]);
+post($e,customer('wamid.C1','hola','573004445566'));work($e);
+ok(array_column(rows($e,'outbox'),'status')===['queued'],'a workflow reply is queued for Beto');
+$state=static fn():array=>[rows($e,'contacts'),rows($e,'conversations'),rows($e,'messages'),rows($e,'outbox')];$before=$state();
+post($e,echoes(echoed('wamid.E1','text',['body'=>'voy'],['to'=>'573001112233','to_user_id'=>'CO.beto'])));work($e);
+ok($state()===$before&&!$e['store']->heldByPhone(2),'an echo with conflicting recipients changes nothing');
+
+// ---------------------------------------------------------------- S1: a recipient BSUID with an invalid format
+$e=$env();$warnings=[];set_error_handler(static function(int $n,string $message) use(&$warnings):bool{$warnings[]=$message;return true;});
+$new=post($e,echoes(echoed('wamid.f1','text',['body'=>'x'],['to_user_id'=>'nope']),echoed('wamid.f2','text',['body'=>'x'],['to'=>'573001112233','to_user_id'=>'co.ana']),
+    echoed('wamid.f3','revoke',['original_message_id'=>'wamid.q'],['to'=>'573001112233','to_user_id'=>'CO.a b'])));restore_error_handler();
+ok($new===0&&$warnings===[]&&rows($e,'inbox')===[],'an invalid BSUID is rejected at normalization');
+
+// ---------------------------------------------------------------- S5: an edit waiting for a campaign message not yet in Chats
+$e=$env();$e['store']->contact(null,'573001112233');
+$campaign=$e['db']->insert('campaigns',['name'=>'Oferta','template'=>'oferta','language'=>'es_CO','segment'=>'{}','status'=>'planned','stats'=>'{}','created_at'=>NOW,'updated_at'=>NOW]);
+$row=$e['store']->enqueue("campaign:$campaign:contact:1",1,'marketing','template',['_read'=>'precio viejo'],'campaign',null,null,'sent');
+$e['db']->update('outbox',['wamid'=>'wamid.camp'],['id'=>(int)$row['id']]);
+post($e,echoes(echoed('wamid.X','edit',['original_message_id'=>'wamid.camp','message'=>['type'=>'text','text'=>['body'=>'precio nuevo']]])));
+for($i=0;$i<4;$i++){work($e);$e['clock']->advance(600);}
+ok(rows($e,'messages')===[]&&array_column(rows($e,'inbox'),'status')===['awaiting'],'the edit waits');
+post($e,customer('wamid.C1','hola'));work($e);
+$m=rows($e,'messages');
+ok($m[0]['body']==='precio nuevo'&&str_contains(article($e,1,(int)$m[0]['id']),'Editado')&&!str_contains(thread($e,1),'precio viejo')&&rows($e,'inbox')[0]['status']==='done','the waiting edit applies to the campaign message');
+
 echo "BCC echoes: OK\n";

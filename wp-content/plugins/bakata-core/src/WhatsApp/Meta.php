@@ -622,6 +622,7 @@ final class EventNormalizer
         foreach (['to', 'to_user_id'] as $recipient) {
             if (isset($e[$recipient]) && !is_string($e[$recipient])) { return null; }
         }
+        if (($e['to_user_id'] ?? '') !== '' && !Phone::isBsuid($e['to_user_id'])) { return null; }
         $customer = ['id' => $e['id'] ?? null, 'from' => $e['to'] ?? null, 'from_user_id' => $e['to_user_id'] ?? null,
             'timestamp' => $e['timestamp'] ?? 0];
         $type = $e['type'] ?? '';

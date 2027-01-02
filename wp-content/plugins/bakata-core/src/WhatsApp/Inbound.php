@@ -80,7 +80,7 @@ final class InboundProcessor
         $held=$this->store->withInboxLock($job,function() use($event,$phone,$job,&$state):void{
             $contact=$this->store->contact($event['bsuid']??null,$phone,$event['name']??null,$event['username']??null);$conversation=$this->store->conversation((int)$contact['id']);
             // Context for whoever answers. A customer's message is never lost because of it.
-            try{$this->campaigns?->showInChat($conversation);}catch(\Throwable $e){$this->store->audit('system','campaign.show_error','contact',(string)$contact['id'],['class'=>get_class($e)]);}
+            try{foreach($this->campaigns?->showInChat($conversation)??[] as $shown=>$wamid)$this->applyWaitingEdits($shown,(int)$contact['id'],$wamid);}catch(\Throwable $e){$this->store->audit('system','campaign.show_error','contact',(string)$contact['id'],['class'=>get_class($e)]);}
             $text=(string)($event['text']??''); $preference=$text!==''?$this->policy->handleInbound((int)$contact['id'],$text):null;
             $messageId=$this->store->addMessage($conversation,'in',(string)($event['type']??'unsupported'),$text===''?null:$text,'customer',$event['wamid']??null,$event['media']??null,null,'received',$this->receivedAt($event,$job));
             if($messageId>0)$this->store->queueMedia($messageId,(int)$contact['id'],(string)($event['type']??''),$event['media']??null);
@@ -122,7 +122,7 @@ final class InboundProcessor
     private function echoed(array $event,?string $phone): void
     {
         $wamid=(string)($event['wamid']??'');
-        if($this->sentMessage($wamid)!==null||$this->queued($wamid)!==null)return;
+        if($this->namesTwoPeople($event)||$this->sentMessage($wamid)!==null||$this->queued($wamid)!==null)return;
         $contact=$this->store->contact($event['bsuid']??null,$phone);$conversation=$this->store->conversation((int)$contact['id']);
         $type=(string)($event['type']??'unsupported');$text=(string)($event['text']??'');
         $media=$event['media']??null;
