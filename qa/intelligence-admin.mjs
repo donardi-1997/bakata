@@ -694,7 +694,16 @@ try {
   assert.equal(await page.locator('.bk-bcc-app input[onchange]').count(),0);
   assert.equal(await detail.getByRole('button',{name:'Pausar'}).count(),0,'a paused chat is not offered another pause');
   const box=async selector=>page.locator(selector).first().boundingBox();
-  for(const selector of ['.bk-bcc-thread','.bk-wa-chat__head','.bk-wa-foot','.bk-wa-contact']){const b=await box(selector);assert(b&&b.y>=0&&b.y+Math.min(b.height,40)<=900,selector+' is on screen at 1440x900 without scrolling');}
+  const onScreen=async selector=>{const b=await box(selector);assert(b&&b.x>=0&&b.x+b.width<=1440&&b.y>=0&&b.y+Math.min(b.height,40)<=900,selector+' is on screen at 1440x900 without scrolling');};
+  for(const selector of ['.bk-bcc-thread','.bk-wa-chat__head','.bk-wa-foot']) await onScreen(selector);
+  // Two panes like WhatsApp Web: the customer data opens over the chat and closes again.
+  const contact=page.locator('.bk-wa-contact');
+  assert.equal(await contact.isVisible(),false,'the customer panel starts closed');
+  await detail.getByRole('link',{name:'Datos del cliente',exact:true}).click();
+  await contact.waitFor();
+  await onScreen('.bk-wa-contact');
+  await contact.getByRole('link',{name:'Cerrar los datos del cliente'}).click();
+  await contact.waitFor({state:'hidden'});
   const takeChat=detail.getByRole('button',{name:'Tomar chat'});
   await takeChat.focus();
   assert(await takeChat.evaluate(el=>el===document.activeElement),'keyboard focus reaches the action that takes the chat');
