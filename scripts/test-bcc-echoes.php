@@ -28,9 +28,16 @@ final class Source implements MediaSource
     public function download(array $media): string{return 'foto';}
 }
 
+/** Stops the worker right after the commit that forgets the last file row. */
+final class Dies extends PDO
+{
+    public bool $armed=false;
+    public function commit(): bool{$done=parent::commit();if($this->armed&&!$this->query('SELECT COUNT(*) FROM wp_bcc_media_files')->fetchColumn()){$this->armed=false;throw new Error('worker stopped');}return $done;}
+}
+
 const NOW=1700000000;
-$env=static function():array{
-    $db=PdoDb::memory();$clock=new FixedClock(NOW);
+$env=static function(?PDO $pdo=null):array{
+    $db=$pdo?new PdoDb($pdo):PdoDb::memory();$clock=new FixedClock(NOW);
     $config=new Config(['phone_number_id'=>'111222333'],static fn(string $n):?string=>['HASH_KEY'=>'k','APP_SECRET'=>'s','VERIFY_TOKEN'=>'v'][$n]??null);
     (new Migrator($db))->migrate();$store=new Store($db,$clock,$config);$policy=new Policy($store,$config,$clock);
     $flows=new WorkflowStore($store);$engine=new WorkflowEngine($store,$policy,$config,$clock,new Notifier());$ai=new Ai();
@@ -177,4 +184,12 @@ $id=$e['store']->addMessage($e['store']->conversationById(1),'out','text','panel
 $e['db']->update('outbox',['wamid'=>'wamid.panel'],['id'=>(int)$row['id']]);
 post($e,echoes(echoed('wamid.R4','revoke',['original_message_id'=>'wamid.panel'])));work($e);
 ok(str_contains(article($e,1,$id),'Se eliminó este mensaje'),'a Bakatá send deleted on the phone is shown as deleted');
+// The worker stops while deleting: the retry still leaves no private file behind.
+$pdo=new Dies('sqlite::memory:');$e=$env($pdo);
+post($e,echoes(echoed('wamid.I','image',['id'=>'7770001','mime_type'=>'image/jpeg'])));work($e);
+$library=MediaLibrary::fromWordPress($e['store']);$library->run(new Source());$file=rows($e,'media_files')[0]['file'];ok($library->has($file),'stored before the interrupted delete');
+$pdo->armed=true;post($e,echoes(echoed('wamid.R','revoke',['original_message_id'=>'wamid.I'])));$e['worker']->run(50);
+ok(!$pdo->armed,'the worker stopped after the row was forgotten');
+$e['clock']->advance(600);work($e);
+ok(!$library->has($file)&&rows($e,'media_files')===[]&&rows($e,'messages')[0]['type']==='revoked','the retry leaves the file removed');
 echo "BCC echoes: OK\n";

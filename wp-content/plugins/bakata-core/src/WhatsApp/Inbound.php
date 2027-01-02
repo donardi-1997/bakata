@@ -135,16 +135,16 @@ final class InboundProcessor
     /** A deletion or an edit made in the app. It may arrive before its original, so it is tried a few times. */
     private function changeEchoed(array $event,array $job): void
     {
-        $files=[];$found=false;
-        $this->store->withInboxLock($job,function() use($event,&$files,&$found):void{
+        $found=false;
+        $this->store->withInboxLock($job,function() use($event,&$found):void{
             $message=$this->sentMessage((string)($event['original']??''));
             if($message===null)return;
             $found=true;
-            if($event['kind']==='echo_revoke')$files=$this->store->revokeMessage($message);
+            // Files go before the commit: if the worker stops, the rows stay and the retry deletes again.
+            if($event['kind']==='echo_revoke')MediaLibrary::fromWordPress($this->store)->remove($this->store->revokeMessage($message));
             else $this->store->editMessage($message,($event['text']??null)===null?null:(string)$event['text'],(int)($event['timestamp']??0));
         });
         if(!$found&&(int)$job['attempts']<self::STATUS_MATCH_ATTEMPTS){$this->store->inboxFail($job,'echo_original_unmatched');return;}
-        if($files!==[])MediaLibrary::fromWordPress($this->store)->remove($files); // only once the rows are really gone
         $this->store->inboxDone($job);
     }
 

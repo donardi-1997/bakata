@@ -575,7 +575,7 @@ final class Store
             'created_at' => $now, 'updated_at' => $now], true);
     }
 
-    /** Forgets the content of a message deleted in the app. @return list<string> private files for the caller to remove */
+    /** Forgets the content of a message deleted in the app. @return list<string> private files to remove before committing */
     public function revokeMessage(array $message): array
     {
         $id = (int) $message['id'];
